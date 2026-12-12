@@ -44,7 +44,7 @@ export const HAMSTER_BREEDS = Object.keys(BREEDS);
 // muzzle, thighs, shins, long hind feet, arms and hands. They are blended with smooth unions into
 // one seamless body and turned into a mesh with surface nets. Units: model space, y up, +z = nose.
 const Z0 = -0.56, Z1 = 0.56;   // fur-painter space along the body
-const MZ0 = -0.47, MZ1 = 0.42;  // model-space z range mapped onto the texture
+const MZ0 = -0.55, MZ1 = 0.49;  // model-space z range mapped onto the texture
 const AXIS_Y = 0.2;            // cylinder axis used for the fur texture mapping
 const sdEll = (x, y, z, c, r) => {
   const a = (x - c[0]) / r[0], b = (y - c[1]) / r[1], d = (z - c[2]) / r[2];
@@ -59,21 +59,22 @@ const sdCap = (x, y, z, a, b, r) => {
 const smin = (a, b, k) => { const h = Math.max(0, Math.min(1, 0.5 + 0.5 * (b - a) / k)); return b + (a - b) * h - k * h * (1 - h); };
 // arm / leg segments (right side, mirrored)
 // refs: long, low body (about 2:1), belly near the ground, only the feet peek out
-const ARM = [[0.1, 0.12, 0.12], [0.104, 0.045, 0.15], [0.106, 0.014, 0.185]];
-const LEG = [[0.15, 0.09, -0.12], [0.165, 0.028, -0.105]];
-const FOOT = [[0.17, 0.016, -0.145], [0.176, 0.014, -0.055]];
+// front legs reach forward (walking stance, ref 4)
+const ARM = [[0.092, 0.115, 0.15], [0.096, 0.045, 0.2], [0.098, 0.014, 0.24]];
+const LEG = [[0.15, 0.09, -0.16], [0.165, 0.028, -0.145]];
+const FOOT = [[0.17, 0.016, -0.185], [0.176, 0.014, -0.095]];
 function sculpt(x, y, z) {
   const ax = Math.abs(x);
-  // compact pear shape (refs ~1.7:1): tall round rump, short back, blunt round face
-  let d = sdEll(x, y, z, [0, 0.258, -0.15], [0.27, 0.24, 0.29]);               // rump (highest point)
-  d = smin(d, sdEll(x, y, z, [0, 0.212, 0.02], [0.232, 0.19, 0.22]), 0.1);      // ribcage, belly hangs low
-  d = smin(d, sdEll(x, y, z, [0, 0.205, 0.13], [0.185, 0.15, 0.13]), 0.08);    // shoulders / chest
-  d = smin(d, sdEll(x, y, z, [0, 0.225, 0.23], [0.13, 0.12, 0.14]), 0.07);      // round skull, carried slightly up
-  d = smin(d, sdEll(ax, y, z, [0.075, 0.18, 0.24], [0.1, 0.09, 0.12]), 0.05);   // full cheek pouches
-  d = smin(d, sdEll(x, y, z, [0, 0.185, 0.33], [0.068, 0.06, 0.07]), 0.05);    // short blunt muzzle
-  d = smin(d, sdEll(x, y, z, [0, 0.172, 0.38], [0.019, 0.017, 0.016]), 0.03);   // nose pad
-  d = smin(d, sdEll(x, y, z, [0, 0.235, -0.425], [0.026, 0.024, 0.035]), 0.025); // tail stub
-  d = smin(d, sdEll(ax, y, z, [0.155, 0.175, -0.17], [0.095, 0.12, 0.14]), 0.05); // thigh / haunch
+  // refs: long, low body (~2:1) with the rump highest, and a distinct wedge-shaped head
+  let d = sdEll(x, y, z, [0, 0.245, -0.2], [0.26, 0.225, 0.32]);                // rump (highest point)
+  d = smin(d, sdEll(x, y, z, [0, 0.21, 0.0], [0.225, 0.18, 0.26]), 0.1);        // ribcage, belly low
+  d = smin(d, sdEll(x, y, z, [0, 0.2, 0.13], [0.158, 0.145, 0.13]), 0.07);      // narrower shoulders / neck
+  d = smin(d, sdEll(x, y, z, [0, 0.215, 0.26], [0.118, 0.112, 0.13]), 0.06);    // skull
+  d = smin(d, sdEll(ax, y, z, [0.07, 0.17, 0.27], [0.092, 0.082, 0.11]), 0.045); // cheek pouches behind the snout
+  d = smin(d, sdEll(x, y, z, [0, 0.178, 0.37], [0.066, 0.064, 0.1]), 0.05);     // muzzle: straight slope from forehead
+  d = smin(d, sdEll(x, y, z, [0, 0.158, 0.455], [0.03, 0.027, 0.026]), 0.035);  // blunt nose
+  d = smin(d, sdEll(x, y, z, [0, 0.225, -0.5], [0.026, 0.024, 0.035]), 0.025);  // tail stub
+  d = smin(d, sdEll(ax, y, z, [0.15, 0.165, -0.21], [0.095, 0.12, 0.14]), 0.05); // thigh / haunch
   d = smin(d, sdCap(ax, y, z, LEG[0], LEG[1], 0.03), 0.03);                     // shin
   d = smin(d, sdCap(ax, y, z, FOOT[0], FOOT[1], 0.019), 0.018);                    // long hind foot
   d = smin(d, sdCap(ax, y, z, ARM[0], ARM[1], 0.03), 0.035);                      // upper arm
@@ -93,10 +94,10 @@ function skinHit(o, dir) {
 }
 
 // rest positions of bones (model space)
-const SPINE_P = new THREE.Vector3(0, 0.09, -0.24);
-const HEAD_P = new THREE.Vector3(0, 0.21, 0.13);
+const SPINE_P = new THREE.Vector3(0, 0.09, -0.27);
+const HEAD_P = new THREE.Vector3(0, 0.2, 0.16);
 const SHOULDER = new THREE.Vector3(...ARM[0]);
-const HIP = new THREE.Vector3(0.15, 0.11, -0.12);
+const HIP = new THREE.Vector3(0.15, 0.11, -0.16);
 
 // texture space -> body direction (used by the fur painter)
 function texSurf(s, u) {
@@ -105,7 +106,7 @@ function texSurf(s, u) {
 }
 
 function buildGeo() {
-  return cachedGeo('hamsterSculpt5', () => {
+  return cachedGeo('hamsterSculpt6', () => {
     const h = 0.019, ox = -0.34, oy = -0.03, oz = -0.6;
     const NX = Math.ceil(0.68 / h) + 1, NY = Math.ceil(0.66 / h) + 1, NZ = Math.ceil(1.2 / h) + 1;
     const F = new Float32Array(NX * NY * NZ), I = (i, j, k) => i + NX * (j + NY * k);
@@ -159,10 +160,10 @@ function buildGeo() {
         col.push(1 - pink * 0.03, 1 - pink * 0.36, 1 - pink * 0.33);
         // skin weights: 0 body, 1 spine, 2 head, 3..6 legs (FL, FR, HL, HR)
         const ax = Math.abs(x), side = x < 0 ? 0 : 1;
-        const wF = sm(0.11, 0.055, y) * sm(0.03, 0.065, ax) * sm(0.06, 0.1, z);
-        const wH = sm(0.1, 0.05, y) * sm(0.08, 0.12, ax) * sm(0.03, -0.02, z);
+        const wF = sm(0.11, 0.055, y) * sm(0.03, 0.065, ax) * sm(0.1, 0.14, z);
+        const wH = sm(0.1, 0.05, y) * sm(0.08, 0.12, ax) * sm(-0.01, -0.06, z);
         const wl = Math.max(wF, wH), rest = 1 - wl;
-        const wHead = sm(0.07, 0.18, z), wSpine = (1 - wHead) * sm(-0.36, -0.03, z);
+        const wHead = sm(0.11, 0.21, z), wSpine = (1 - wHead) * sm(-0.38, -0.03, z);
         si.push(0, 1, 2, wF >= wH ? 3 + side : 5 + side);
         sw.push(rest * (1 - wHead - wSpine), rest * wSpine, rest * wHead, wl);
       });
@@ -243,7 +244,7 @@ let EYES_UV = null;
 function eyesUV() {
   if (EYES_UV) return EYES_UV;
   EYES_UV = [-1, 1].map((sd) => {
-    const p = skinHit([sd * 0.4, 0.248, 0.295], [-sd, 0, 0]);
+    const p = skinHit([sd * 0.4, 0.235, 0.33], [-sd, 0, 0]);
     let u = (Math.atan2(p[1] - AXIS_Y, p[0]) + PI / 2) / (2 * PI); u -= Math.floor(u);
     return { u, s: (p[2] - MZ0) / (MZ1 - MZ0), r: Math.hypot(p[0], p[1] - AXIS_Y) };
   });
@@ -306,7 +307,7 @@ function paintFur(ctx, breed, seed) {
     for (const E of eyesUV()) {
       let du = u - E.u; du -= Math.round(du);
       const dz = (s - E.s) * (MZ1 - MZ0), da = du * 2 * PI * E.r;
-      const d = Math.hypot(dz / 0.029, da / 0.026);
+      const d = Math.hypot(dz / 0.034, da / 0.03);
       const rim = breed === 'black' ? [120, 112, 110] : [col[0] * 0.55, col[1] * 0.5, col[2] * 0.5];
       if (d < 1.4) col = mix3(col, rim, smooth(1.4, 1.05, d));
       if (d < 1) {
@@ -318,12 +319,12 @@ function paintFur(ctx, breed, seed) {
     const det = furDetail(z, ny, nx);
     const light = smooth(0.62, 0.85, (col[0] + col[1] + col[2]) / 765); // pale fur shows less dark under-fur
     const quiet = breed === 'panda' && col[0] < 170 ? 0.45 : 1;
-    const f = tint * (FUR_DETAIL ? 1 + Math.max(-0.22, det - 1) * (0.22 + 0.3 * D) * (1 - 0.6 * light) * quiet + (R() - 0.5) * 0.03 : 1 + n2 * 0.12 + (R() - 0.5) * 0.07);
+    const f = tint * (FUR_DETAIL ? 1 + Math.max(-0.22, det - 1) * (0.12 + 0.16 * D) * (1 - 0.6 * light) * quiet + (R() - 0.5) * 0.03 : 1 + n2 * 0.12 + (R() - 0.5) * 0.07);
     const k = (y * W + x) * 4;
     img.data[k] = Math.min(255, col[0] * f); img.data[k + 1] = Math.min(255, col[1] * f); img.data[k + 2] = Math.min(255, col[2] * f); img.data[k + 3] = 255;
   }
   // fine fur strokes along the body axis (canvas vertical)
-  const strokes = (sh.shaggy ? 900 : FUR_DETAIL ? 250 : 650) * (W / 128) ** 2 / 2, maxLen = sh.shaggy ? 7 : 4;
+  const strokes = (sh.shaggy ? 600 : FUR_DETAIL ? 60 : 300) * (W / 128) ** 2 / 2, maxLen = sh.shaggy ? 7 : 4;
   const d = img.data;
   for (let i = 0; i < strokes; i++) {
     const x = Math.floor(R() * W), y0 = Math.floor(R() * H), len = 2 + Math.floor(R() * maxLen);
@@ -352,7 +353,7 @@ const G = {
   spec: () => cachedGeo('hamSpec2', () => new THREE.SphereGeometry(0.0085, 4, 3)),
   lid: (k) => cachedGeo('hamLid' + k, () => new THREE.SphereGeometry(1, 10, 6, 0, PI * 2, 0, k * PI)),
   xbar: () => cachedGeo('hamXbar', () => new THREE.BoxGeometry(0.06, 0.012, 0.01)),
-  earCup: () => cachedGeo('hamEarCup3', () => { const g = new THREE.SphereGeometry(0.085, 10, 5, 0, PI * 2, 0, PI / 1.7); g.rotateX(-PI / 2); g.scale(1.3, 1.02, 0.34); return g; }),
+  earCup: () => cachedGeo('hamEarCup4', () => { const g = new THREE.SphereGeometry(0.085, 10, 5, 0, PI * 2, 0, PI / 1.7); g.rotateX(-PI / 2); g.scale(1.0, 1.0, 0.55); return g; }),
   nose: () => cachedGeo('hamNose2', () => new THREE.SphereGeometry(0.024, 7, 5)),
   limb: () => cachedGeo('hamLimb3', () => { const g = new THREE.CylinderGeometry(0.038, 0.024, 0.12, 7); g.translate(0, -0.06, 0); return g; }),
   limbH: () => cachedGeo('hamLimbH3', () => { const g = new THREE.SphereGeometry(0.085, 8, 6); g.scale(0.72, 1, 1.1); g.translate(0, -0.035, -0.005); const c = new THREE.CylinderGeometry(0.03, 0.022, 0.1, 7); c.translate(0, -0.075, 0.01); return mergeTwo(g, c); }),
@@ -683,7 +684,7 @@ class HamsterModel {
     const lidMat = lambert({ color: sh.lid });
 
     // eyes and nose are painted into the fur (refs); teeth stay for angry/struggle
-    const nTip = skinHit([0, 0.172, 0.8], [0, 0, -1]);
+    const nTip = skinHit([0, 0.158, 0.8], [0, 0, -1]);
     this.nose = new THREE.Object3D(); this.whiskers = new THREE.Object3D(); bHead.add(this.nose, this.whiskers);
     const teeth = new THREE.Group();
     for (const sd of [-1, 1]) { const tt = new THREE.Mesh(G.teeth(), basic({ color: '#fff6dc' })); tt.position.x = sd * 0.005; teeth.add(tt); }
@@ -694,11 +695,11 @@ class HamsterModel {
     this.ears = [];
     for (const sd of [-1, 1]) {
       const e = new THREE.Group();
-      const ep = skinHit([sd * 0.095, 0.7, 0.17], [0, -1, 0]);
-      e.position.copy(toHead([ep[0], ep[1] - 0.012, ep[2]])); e.scale.set(1.12, 1.15, 1.12);
+      const ep = skinHit([sd * 0.09, 0.7, 0.205], [0, -1, 0]);
+      e.position.copy(toHead([ep[0], ep[1] - 0.004, ep[2]])); e.scale.set(0.8, 0.82, 0.8);
       const pv = new THREE.Group(); e.add(pv);
       const o = new THREE.Mesh(G.earCup(), earMat), i = new THREE.Mesh(G.earCup(), earIn);
-      i.scale.setScalar(0.72); i.position.z = 0.012; i.position.y = -0.006;
+      i.scale.setScalar(0.8); i.position.z = 0.008; i.position.y = -0.004;
       pv.add(o, i);
       e.userData = { pv, sd };
       bHead.add(e); this.ears.push(e);
@@ -779,7 +780,7 @@ class HamsterModel {
     this.whiskers.rotation.x = -p.whisk;
     for (const e of this.ears) {
       const { pv, sd } = e.userData;
-      pv.rotation.set(-0.05 - p.earBack * 0.8, sd * (0.08 + p.earBack * 0.35), -sd * (0.15 + (sd < 0 ? p.earFlick : 0)), 'YXZ');
+      pv.rotation.set(-0.1 - p.earBack * 0.8, sd * (0.3 + p.earBack * 0.35), -sd * (0.15 + (sd < 0 ? p.earFlick : 0)), 'YXZ');
     }
     this.teeth.visible = !!p.teeth;
   }
