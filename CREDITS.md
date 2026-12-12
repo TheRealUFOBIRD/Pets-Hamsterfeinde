@@ -33,3 +33,12 @@ We synthesized these procedurally with a small Node script. They are original wo
 and the electric "bzzt" layer in `zap`.
 
 There is no music yet.
+
+## Textures
+
+- `assets/textures/hamster_fur.png`: grey fur-detail map made from the photo
+  "Golden hamster side 1.jpg" by Adamjennison111 at English Wikipedia,
+  https://commons.wikimedia.org/wiki/File:Golden_hamster_side_1.jpg ,
+  licensed CC BY 2.5 (https://creativecommons.org/licenses/by/2.5/).
+  Changes: hamster cut out, eye and ear painted over, flank unrolled, colour and
+  lighting removed so only fur-strand detail remains. Breed colours are applied in code.

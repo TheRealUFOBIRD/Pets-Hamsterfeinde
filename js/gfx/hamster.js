@@ -28,9 +28,9 @@ const hex = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), pa
 
 // ------------------------------------------------------------------ breeds
 const BREEDS = {
-  golden: { scale: 1, len: 1, top: '#c97a3c', dorsal: '#a65e2c', belly: '#f8f4ec', edge: -0.1, ear: '#b07a58', earIn: '#d4a4a0', lid: '#c07038' },
+  golden: { scale: 1, len: 1.1, top: '#b87440', dorsal: '#8e6440', cheek: '#c8925e', belly: '#f4eee6', edge: 0.02, haunch: true, ear: '#c4a698', earIn: '#e2b8b0', lid: '#b86a34' },
   black: { scale: 1, len: 1, top: '#2a2625', dorsal: '#1b1817', belly: '#57504c', edge: -0.4, ear: '#2a2524', earIn: '#8a7474', lid: '#2a2625', whisker: '#8a8480' },
-  panda: { scale: 1, len: 1, top: '#f6f4f0', dorsal: '#f0eeea', belly: '#f8f6f2', spot: '#3d3b40', edge: -0.1, ear: '#3d3b40', earIn: '#b89a9c', lid: '#3d3b40' },
+  panda: { scale: 1, len: 1, top: '#f6f4f0', dorsal: '#f0eeea', belly: '#f8f6f2', spot: '#8c8c94', edge: -0.1, ear: '#9a9aa2', earIn: '#e0aeb0', lid: '#8c8c94' },
   white: { scale: 1, len: 1, top: '#f7f4ee', dorsal: '#ece4d6', belly: '#fbfaf7', edge: -0.1, ear: '#f0dcd8', earIn: '#e8b4b8', lid: '#f2ece4', redEyes: true },
   cream: { scale: 1, len: 1, top: '#e8c690', dorsal: '#d8b07a', belly: '#faf6ee', edge: -0.1, ear: '#d0a882', earIn: '#e0b0ae', lid: '#e0bc88' },
   dwarf_grey: { scale: 0.8, len: 0.86, top: '#8e8a86', dorsal: '#76716d', belly: '#f4f0ea', stripe: '#34302e', edge: -0.02, ear: '#6e6864', earIn: '#c8a4a4', lid: '#8a8682' },
@@ -49,16 +49,17 @@ const PROF = [
   [-0.22, 0.375, 0.36, 0.305],
   [-0.05, 0.37, 0.35, 0.305],
   // shoulders flow straight into the head (no neck)
-  [0.10, 0.335, 0.305, 0.30],
+  [0.10, 0.31, 0.29, 0.30],
   // full cheek pouches keep the head wide
-  [0.22, 0.315, 0.262, 0.29],
-  [0.31, 0.28, 0.222, 0.276],
+  [0.22, 0.30, 0.258, 0.282],
+  [0.31, 0.28, 0.222, 0.264],
   // short, blunt muzzle
-  [0.39, 0.205, 0.168, 0.258],
-  [0.445, 0.125, 0.112, 0.243],
-  [0.478, 0.058, 0.058, 0.235],
-  [0.492, 0.0, 0.0, 0.232],
+  [0.39, 0.19, 0.155, 0.24],
+  [0.445, 0.108, 0.098, 0.222],
+  [0.48, 0.05, 0.05, 0.212],
+  [0.494, 0.0, 0.0, 0.209],
 ];
+const LIFT = 0.06; // body stands on visible legs (refs)
 const Z0 = PROF[0][0], Z1 = PROF[PROF.length - 1][0];
 function prof(z) {
   let k = 0;
@@ -69,7 +70,7 @@ function prof(z) {
     const p0 = a[i], p1 = b[i], p2 = c[i], p3 = d[i];
     return 0.5 * ((2 * p1) + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t);
   };
-  return { w: Math.max(0, cr(1)), h: Math.max(0, cr(2)), cy: cr(3) };
+  return { w: Math.max(0, cr(1)), h: Math.max(0, cr(2)), cy: cr(3) + LIFT };
 }
 const NZ = 26, NA = 22;
 const ringZ = (s) => Z0 + (Z1 - Z0) * (1 - Math.cos(PI * s)) / 2;
@@ -83,8 +84,8 @@ function surf(s, u) {
 }
 
 // rest positions of bones (model space)
-const SPINE_P = new THREE.Vector3(0, 0.07, -0.3);
-const HEAD_P = new THREE.Vector3(0, 0.27, 0.2);
+const SPINE_P = new THREE.Vector3(0, 0.07 + LIFT, -0.3);
+const HEAD_P = new THREE.Vector3(0, 0.27 + LIFT, 0.2);
 
 function buildGeo(breed) {
   return cachedGeo('hamsterSkin_' + breed, () => {
@@ -152,14 +153,52 @@ function noise3(seed) {
   };
 }
 
+// Real fur detail: luminance-only detail map unrolled from a studio photo of a Syrian hamster
+// (CC BY 2.5, see CREDITS.md). Breed colours and markings come from the reference shots.
+let FUR_DETAIL = null; const DW = 256, DH = 128;
 const furCache = new Map();
+if (typeof Image !== 'undefined') {
+  const im = new Image();
+  im.onload = () => {
+    const c = document.createElement('canvas'); c.width = DW; c.height = DH;
+    const x = c.getContext('2d'); x.drawImage(im, 0, 0, DW, DH);
+    const d = x.getImageData(0, 0, DW, DH).data; FUR_DETAIL = new Float32Array(DW * DH);
+    for (let i = 0; i < DW * DH; i++) FUR_DETAIL[i] = d[i * 4] / 128;
+    for (const e of furCache.values()) { paintFur(e.ctx, e.breed, e.seed); e.t.needsUpdate = true; }
+  };
+  im.src = new URL('../../assets/textures/hamster_fur.png', import.meta.url).href;
+}
+function furDetail(z, ny, nx) {
+  if (!FUR_DETAIL) return 1;
+  const X = (0.2 + 0.74 * (Z1 - z) / (Z1 - Z0)) * DW, Y = (0.05 + 0.8 * (1 - ny) / 2) * DH;
+  const flip = nx < 0 ? 37 : 0; // the two flanks use different parts of the map
+  const xi = Math.max(0, Math.min(DW - 1, Math.floor(X + flip * (1 - 2 * (X > DW / 2))))), yi = Math.max(0, Math.min(DH - 1, Math.floor(Y)));
+  return FUR_DETAIL[yi * DW + xi];
+}
 function furTexture(breed, seed) {
   const key = breed + ':' + seed;
-  if (furCache.has(key)) return furCache.get(key);
-  const sh = BREEDS[breed];
-  const W = 128, H = 128;
-  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  if (furCache.has(key)) return furCache.get(key).t;
+  const c = document.createElement('canvas'); c.width = 256; c.height = 256;
   const ctx = c.getContext('2d');
+  paintFur(ctx, breed, seed);
+  const t = canvasTexture(c);
+  t.wrapS = THREE.RepeatWrapping; t.wrapT = THREE.ClampToEdgeWrapping;
+  furCache.set(key, { t, ctx, breed, seed });
+  return t;
+}
+const legCache = {};
+function legTexture(breed) {
+  if (legCache[breed]) return legCache[breed];
+  const sh = BREEDS[breed], b = hex(sh.belly), R = rng(hashStr(breed) + 7);
+  const c = document.createElement('canvas'); c.width = 16; c.height = 32;
+  const ctx = c.getContext('2d'); const img = ctx.createImageData(16, 32);
+  for (let i = 0; i < 512; i++) { const f = 0.86 + R() * 0.2 - ((i >> 4) / 32) * 0.08; img.data[i * 4] = b[0] * f; img.data[i * 4 + 1] = b[1] * f; img.data[i * 4 + 2] = b[2] * f; img.data[i * 4 + 3] = 255; }
+  ctx.putImageData(img, 0, 0);
+  return (legCache[breed] = canvasTexture(c));
+}
+function paintFur(ctx, breed, seed) {
+  const sh = BREEDS[breed];
+  const W = ctx.canvas.width, H = ctx.canvas.height, c = ctx.canvas;
   const img = ctx.createImageData(W, H);
   const R = rng(hashStr(breed) ^ (seed * 2654435761));
   const N = noise3(hashStr(breed) + seed * 101);
@@ -182,6 +221,7 @@ function furTexture(breed, seed) {
     if (z > 0.0) edge = lerp(sh.edge, 0.24, smooth(0.0, 0.27, z));    // cheeks: white up to just below the eye
     if (z > 0.29) edge = lerp(0.24, 0.66, smooth(0.29, 0.45, z));     // muzzle sides white, bridge stays coloured
     if (breed === 'dwarf_grey' && z < 0.15) edge += 0.09 * Math.sin(z * 26);
+    if (sh.haunch) edge += 0.34 * Math.exp(-(((z + 0.24) / 0.11) ** 2)) * smooth(0.75, 0.2, ny); // white hind haunch
     if (breed === 'black') edge = z > 0.36 ? lerp(-0.4, 0.3, smooth(0.36, 0.5, z)) : -0.42;
     let D = smooth(-0.16, 0.16, ny - edge + n1 * 0.22);
     let tc = mix3(top, dorsal, smooth(0.6, 1, ny) * smooth(0.1, -0.2, z) * 0.8);
@@ -199,6 +239,7 @@ function furTexture(breed, seed) {
       }
       col = mix3(col, darkPanda, dark);
     } else {
+      if (sh.cheek && z > 0.12) tc = mix3(tc, hex(sh.cheek), smooth(0.12, 0.3, z) * smooth(0.85, 0.3, ny));
       col = mix3(belly, tc, D);
       if (breed === 'dwarf_grey' && z < 0.38 && z > -0.46 && A(nx) < 0.1 + n2 * 0.05 && ny > 0) col = mix3(col, hex(sh.stripe), 0.85);
       if (breed === 'roborovski') {
@@ -206,12 +247,14 @@ function furTexture(breed, seed) {
       }
       if (breed === 'white') col = mix3(col, hex('#e8ddca'), smooth(0.5, 1, ny) * 0.4);
     }
-    const f = tint * (1 + n2 * 0.12 + (R() - 0.5) * 0.07);
+    const det = furDetail(z, ny, nx);
+    const light = smooth(0.62, 0.85, (col[0] + col[1] + col[2]) / 765); // pale fur shows less dark under-fur
+    const f = tint * (FUR_DETAIL ? 1 + Math.max(-0.22, det - 1) * (0.22 + 0.3 * D) * (1 - 0.6 * light) + (R() - 0.5) * 0.03 : 1 + n2 * 0.12 + (R() - 0.5) * 0.07);
     const k = (y * W + x) * 4;
     img.data[k] = Math.min(255, col[0] * f); img.data[k + 1] = Math.min(255, col[1] * f); img.data[k + 2] = Math.min(255, col[2] * f); img.data[k + 3] = 255;
   }
   // fine fur strokes along the body axis (canvas vertical)
-  const strokes = sh.shaggy ? 900 : 650, maxLen = sh.shaggy ? 7 : 4;
+  const strokes = (sh.shaggy ? 900 : FUR_DETAIL ? 250 : 650) * (W / 128) ** 2 / 2, maxLen = sh.shaggy ? 7 : 4;
   const d = img.data;
   for (let i = 0; i < strokes; i++) {
     const x = Math.floor(R() * W), y0 = Math.floor(R() * H), len = 2 + Math.floor(R() * maxLen);
@@ -223,10 +266,15 @@ function furTexture(breed, seed) {
     }
   }
   ctx.putImageData(img, 0, 0);
-  const t = canvasTexture(c);
-  t.wrapS = THREE.RepeatWrapping; t.wrapT = THREE.ClampToEdgeWrapping;
-  furCache.set(key, t);
-  return t;
+}
+function mergeTwo(a, b) {
+  const A = a.toNonIndexed(), B = b.toNonIndexed(), g = new THREE.BufferGeometry();
+  for (const k of ['position', 'normal', 'uv']) {
+    const x = A.attributes[k], y = B.attributes[k];
+    const arr = new Float32Array(x.array.length + y.array.length); arr.set(x.array); arr.set(y.array, x.array.length);
+    g.setAttribute(k, new THREE.BufferAttribute(arr, x.itemSize));
+  }
+  return g;
 }
 
 // ------------------------------------------------------------------ small part geometries
@@ -237,9 +285,10 @@ const G = {
   xbar: () => cachedGeo('hamXbar', () => new THREE.BoxGeometry(0.06, 0.012, 0.01)),
   earCup: () => cachedGeo('hamEarCup', () => { const g = new THREE.SphereGeometry(0.085, 9, 4, 0, PI * 2, 0, PI / 2.2); g.rotateX(-PI / 2); g.scale(1, 1.12, 0.42); return g; }),
   nose: () => cachedGeo('hamNose2', () => new THREE.SphereGeometry(0.024, 7, 5)),
-  limb: () => cachedGeo('hamLimb2', () => { const g = new THREE.CylinderGeometry(0.026, 0.022, 0.06, 6); g.translate(0, -0.03, 0); return g; }),
-  pawF: () => cachedGeo('hamPawF2', () => { const g = new THREE.SphereGeometry(0.028, 6, 4); g.scale(1.1, 0.45, 1.35); g.translate(0, -0.062, 0.02); return g; }),
-  pawH: () => cachedGeo('hamPawH2', () => { const g = new THREE.SphereGeometry(0.03, 6, 4); g.scale(1.25, 0.45, 2.0); g.translate(0, -0.064, 0.03); return g; }),
+  limb: () => cachedGeo('hamLimb3', () => { const g = new THREE.CylinderGeometry(0.038, 0.024, 0.12, 7); g.translate(0, -0.06, 0); return g; }),
+  limbH: () => cachedGeo('hamLimbH3', () => { const g = new THREE.SphereGeometry(0.085, 8, 6); g.scale(0.72, 1, 1.1); g.translate(0, -0.035, -0.005); const c = new THREE.CylinderGeometry(0.03, 0.022, 0.1, 7); c.translate(0, -0.075, 0.01); return mergeTwo(g, c); }),
+  pawF: () => cachedGeo('hamPawF2', () => { const g = new THREE.SphereGeometry(0.028, 6, 4); g.scale(1.1, 0.45, 1.35); g.translate(0, -0.12, 0.022); return g; }),
+  pawH: () => cachedGeo('hamPawH2', () => { const g = new THREE.SphereGeometry(0.03, 6, 4); g.scale(1.25, 0.45, 2.0); g.translate(0, -0.122, 0.034); return g; }),
   tail: () => cachedGeo('hamTail2', () => { const g = new THREE.SphereGeometry(0.03, 6, 4); g.scale(1, 0.8, 1.6); return g; }),
   teeth: () => cachedGeo('hamTeeth2', () => new THREE.BoxGeometry(0.009, 0.022, 0.008)),
   arrow: () => cachedGeo('hamArrow', () => { const g = new THREE.ConeGeometry(0.1, 0.2, 4); g.rotateX(PI); return g; }),
@@ -519,7 +568,7 @@ class HamsterModel {
     this.seedOff = (hashStr(String(seed)) % 997) / 997 * 3.7;
     const total = size * sh.scale;
     this.radius = 0.45 * total;
-    this.height = 0.62 * total;
+    this.height = (0.62 + LIFT) * total;
     this.moveFactor = 1;
 
     const root = new THREE.Group();
@@ -553,19 +602,20 @@ class HamsterModel {
 
     // materials
     const bellyMat = lambert({ color: sh.belly });
+    const legMat = lambert({ map: legTexture(breed) });
     const pinkMat = lambert({ color: breed === 'black' ? '#c48a90' : '#f2a6aa' });
     const earMat = lambert({ color: sh.ear });
     const earIn = new THREE.MeshLambertMaterial({ color: sh.earIn, side: THREE.BackSide }); earIn.userData.shared = true;
-    const eyeMat = new THREE.MeshPhongMaterial({ color: sh.redEyes ? '#8a1020' : '#0c0a0c', specular: '#ffffff', shininess: 60 });
+    const eyeMat = new THREE.MeshPhongMaterial({ color: sh.redEyes ? '#8a1020' : '#1e0e08', specular: '#ffffff', shininess: 60 });
     eyeMat.userData.shared = true;
     const specMat = basic({ color: '#ffffff' });
     const lidMat = lambert({ color: sh.lid });
     const xMat = basic({ color: '#1a1414' });
 
     // legs: pivots hidden inside the body; only paws peek out
-    const mkLeg = (parent, at, paw, side) => {
+    const mkLeg = (parent, at, paw, side, limbGeo = G.limb()) => {
       const g = new THREE.Group(); g.position.copy(at);
-      const limb = new THREE.Mesh(G.limb(), bellyMat);
+      const limb = new THREE.Mesh(limbGeo, legMat);
       const p = new THREE.Mesh(paw, pinkMat);
       const ext = new THREE.Group(); ext.add(limb, p);
       g.add(ext);
@@ -573,20 +623,20 @@ class HamsterModel {
       parent.add(g);
       return g;
     };
-    this.legFL = mkLeg(bSpine, toSpine(-0.09, 0.065, 0.2), G.pawF(), -1);
-    this.legFR = mkLeg(bSpine, toSpine(0.09, 0.065, 0.2), G.pawF(), 1);
-    this.legHL = mkLeg(bBody, new THREE.Vector3(-0.15, 0.067, -0.27), G.pawH(), -1);
-    this.legHR = mkLeg(bBody, new THREE.Vector3(0.15, 0.067, -0.27), G.pawH(), 1);
+    this.legFL = mkLeg(bSpine, toSpine(-0.1, 0.125, 0.2), G.pawF(), -1);
+    this.legFR = mkLeg(bSpine, toSpine(0.1, 0.125, 0.2), G.pawF(), 1);
+    this.legHL = mkLeg(bBody, new THREE.Vector3(-0.19, 0.127, -0.25), G.pawH(), -1, G.limbH());
+    this.legHR = mkLeg(bBody, new THREE.Vector3(0.19, 0.127, -0.25), G.pawH(), 1, G.limbH());
     const tail = new THREE.Mesh(G.tail(), lambert({ color: sh.top }));
-    tail.position.set(0, 0.2, -0.445); bBody.add(tail);
+    tail.position.set(0, 0.2 + LIFT, -0.445); bBody.add(tail);
 
     // nose, mouth, whiskers
     const nose = new THREE.Mesh(G.nose(), lambert({ color: breed === 'black' ? '#b07880' : '#e88f9b' }));
-    nose.position.copy(toHead(0, 0.238, Z1 - 0.004)); nose.scale.set(1.2, 0.9, 0.9);
+    nose.position.copy(toHead(0, 0.216 + LIFT, Z1 - 0.004)); nose.scale.set(1.2, 0.9, 0.9);
     bHead.add(nose); this.nose = nose;
     const teeth = new THREE.Group();
     for (const sd of [-1, 1]) { const tt = new THREE.Mesh(G.teeth(), basic({ color: '#fff6dc' })); tt.position.x = sd * 0.005; teeth.add(tt); }
-    teeth.position.copy(toHead(0, 0.2, Z1 - 0.03)); teeth.rotation.x = 0.3; teeth.visible = false;
+    teeth.position.copy(toHead(0, 0.19 + LIFT, Z1 - 0.03)); teeth.rotation.x = 0.3; teeth.visible = false;
     bHead.add(teeth); this.teeth = teeth;
     const wk = new THREE.LineSegments(G.whiskers(), whiskerMat(sh.whisker || '#f2ece4'));
     bHead.add(wk); this.whiskers = wk;
@@ -595,7 +645,7 @@ class HamsterModel {
     this.ears = [];
     for (const sd of [-1, 1]) {
       const e = new THREE.Group();
-      { const ep = prof(0.2); e.position.copy(toHead(sd * ep.w * 0.6, ep.cy + ep.h * 0.82, 0.2)); e.scale.setScalar(0.85); }
+      { const ep = prof(0.2); e.position.copy(toHead(sd * ep.w * 0.6, ep.cy + ep.h * 0.82, 0.2)); e.scale.set(1.05, 1.15, 1.05); }
       const pv = new THREE.Group(); e.add(pv);
       const o = new THREE.Mesh(G.earCup(), earMat), i = new THREE.Mesh(G.earCup(), earIn);
       i.scale.setScalar(0.9); i.position.z = 0.004;
@@ -606,12 +656,12 @@ class HamsterModel {
 
     // eyes: glossy beads on the sides of the head
     this.eyes = [];
-    const ER = 0.047;
+    const ER = 0.038;
     for (const sd of [-1, 1]) {
       const eg = new THREE.Group();
       const ez = 0.325, pr = prof(ez);
       const sa = 0.36, ca = Math.sqrt(1 - sa * sa);
-      eg.position.copy(toHead(sd * pr.w * ca * 0.93, pr.cy + pr.h * sa * 0.93, ez));
+      eg.position.copy(toHead(sd * pr.w * ca * 0.985, pr.cy + pr.h * sa * 0.985, ez));
       eg.rotation.set(-0.3, sd * 1.2, 0, 'YXZ');
       bHead.add(eg);
       const bead = new THREE.Mesh(G.eye(), eyeMat); bead.scale.set(ER, ER * 1.05, ER * 0.8);

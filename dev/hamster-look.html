@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>hamster look check</title>
+<style>body{margin:0;background:#f4efe6;font:12px sans-serif}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"../lib/three.module.min.js"}}</script>
+</head><body>
+<canvas id="c"></canvas>
+<script type="module">
+// Fixed-camera comparison sheet: each breed from the reference-4 angle (3/4 front-left, from above) + a side view.
+import * as THREE from 'three';
+import { createHamsterModel } from '../js/gfx/hamster.js';
+const q = new URLSearchParams(location.search);
+const breeds = (q.get('b') || 'golden,black,panda,white').split(',');
+const anim = q.get('anim') || 'idle';
+const W = +(q.get('w') || 300), H = Math.round(W * 0.76);
+const cv = document.getElementById('c');
+const r = new THREE.WebGLRenderer({ canvas: cv, antialias: false, preserveDrawingBuffer: true });
+const one = q.has('one'); const cols = one ? 1 : 2;
+r.setSize(W * cols, H * breeds.length);
+r.setScissorTest(true);
+const scene = new THREE.Scene();
+scene.add(new THREE.HemisphereLight('#ffffff', '#b8a890', 1.6));
+const sun = new THREE.DirectionalLight('#fff4e0', 1.6); sun.position.set(2, 5, 3); scene.add(sun);
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshLambertMaterial({ color: '#f2eee6' }));
+floor.rotation.x = -Math.PI / 2; scene.add(floor);
+const models = breeds.map((b, i) => { const m = createHamsterModel({ breed: b, seed: 3 }); m.object3D.position.x = i * 6; m.setAnim(anim); scene.add(m.object3D); return m; });
+const cam = new THREE.PerspectiveCamera(30, W / H, 0.05, 50);
+let t = 0;
+function frame() {
+  t += 1 / 60;
+  models.forEach((m) => m.update(1 / 60));
+  breeds.forEach((b, i) => {
+    const x = i * 6, y = (breeds.length - 1 - i) * H;
+    // ref 4 angle: looking down from front-left
+    cam.position.set(x - 1.45 * (one ? 0.85 : 1), 1.55 * (one ? 0.85 : 1), 1.75 * (one ? 0.85 : 1)); cam.lookAt(x, 0.28, 0.05); cam.updateProjectionMatrix();
+    r.setViewport(0, y, W, H); r.setScissor(0, y, W, H); r.setClearColor('#f4efe6'); r.render(scene, cam);
+    if (one) return;
+    cam.position.set(x + 2.4, 0.55, 0.05); cam.lookAt(x, 0.3, 0.05);
+    r.setViewport(W, y, W, H); r.setScissor(W, y, W, H); r.render(scene, cam);
+  });
+  requestAnimationFrame(frame);
+}
+frame();
+</script></body></html>
