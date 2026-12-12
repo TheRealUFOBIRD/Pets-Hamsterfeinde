@@ -39,100 +39,139 @@ const BREEDS = {
 };
 export const HAMSTER_BREEDS = Object.keys(BREEDS);
 
-// ------------------------------------------------------------------ body profile (z: rear -> snout)
-// [z, halfWidth, halfHeight, centreY]
-const PROF = [
-  // shorter body with a high, round rear dome (refs: Syrian hamster "loaf" sitting tall)
-  [-0.46, 0.00, 0.00, 0.245],
-  [-0.435, 0.19, 0.19, 0.255],
-  [-0.36, 0.315, 0.305, 0.285],
-  [-0.22, 0.375, 0.36, 0.305],
-  [-0.05, 0.37, 0.35, 0.305],
-  // shoulders flow straight into the head (no neck)
-  [0.10, 0.31, 0.29, 0.30],
-  // full cheek pouches keep the head wide
-  [0.22, 0.30, 0.258, 0.282],
-  [0.31, 0.28, 0.222, 0.264],
-  // short, blunt muzzle
-  [0.39, 0.19, 0.155, 0.24],
-  [0.445, 0.108, 0.098, 0.222],
-  [0.48, 0.05, 0.05, 0.212],
-  [0.494, 0.0, 0.0, 0.209],
-];
-const LIFT = 0.06; // body stands on visible legs (refs)
-const Z0 = PROF[0][0], Z1 = PROF[PROF.length - 1][0];
-function prof(z) {
-  let k = 0;
-  while (k < PROF.length - 2 && z > PROF[k + 1][0]) k++;
-  const a = PROF[Math.max(0, k - 1)], b = PROF[k], c = PROF[k + 1], d = PROF[Math.min(PROF.length - 1, k + 2)];
-  const t = Math.max(0, Math.min(1, (z - b[0]) / (c[0] - b[0])));
-  const cr = (i) => {
-    const p0 = a[i], p1 = b[i], p2 = c[i], p3 = d[i];
-    return 0.5 * ((2 * p1) + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t);
-  };
-  return { w: Math.max(0, cr(1)), h: Math.max(0, cr(2)), cy: cr(3) + LIFT };
+// ------------------------------------------------------------------ sculpted body (signed distance field)
+// The hamster is sculpted from anatomical volumes: rump, ribcage, shoulders, skull, cheek pouches,
+// muzzle, thighs, shins, long hind feet, arms and hands. They are blended with smooth unions into
+// one seamless body and turned into a mesh with surface nets. Units: model space, y up, +z = nose.
+const Z0 = -0.56, Z1 = 0.56;   // texture mapping range along the body
+const AXIS_Y = 0.27;            // cylinder axis used for the fur texture mapping
+const sdEll = (x, y, z, c, r) => {
+  const a = (x - c[0]) / r[0], b = (y - c[1]) / r[1], d = (z - c[2]) / r[2];
+  const k0 = Math.hypot(a, b, d), k1 = Math.hypot(a / r[0], b / r[1], d / r[2]);
+  return k1 === 0 ? -Math.min(r[0], r[1], r[2]) : k0 * (k0 - 1) / k1;
+};
+const sdCap = (x, y, z, a, b, r) => {
+  const bx = b[0] - a[0], by = b[1] - a[1], bz = b[2] - a[2], px = x - a[0], py = y - a[1], pz = z - a[2];
+  const h = Math.max(0, Math.min(1, (px * bx + py * by + pz * bz) / (bx * bx + by * by + bz * bz)));
+  return Math.hypot(px - bx * h, py - by * h, pz - bz * h) - r;
+};
+const smin = (a, b, k) => { const h = Math.max(0, Math.min(1, 0.5 + 0.5 * (b - a) / k)); return b + (a - b) * h - k * h * (1 - h); };
+// arm / leg segments (right side, mirrored)
+const ARM = [[0.108, 0.215, 0.185], [0.112, 0.075, 0.225], [0.116, 0.02, 0.268]];
+const LEG = [[0.168, 0.15, -0.14], [0.186, 0.04, -0.12]];
+const FOOT = [[0.19, 0.022, -0.17], [0.196, 0.02, -0.045]];
+function sculpt(x, y, z) {
+  const ax = Math.abs(x);
+  let d = sdEll(x, y, z, [0, 0.325, -0.19], [0.285, 0.25, 0.3]);                 // rump
+  d = smin(d, sdEll(x, y, z, [0, 0.3, 0.03], [0.255, 0.205, 0.27]), 0.1);       // ribcage / belly
+  d = smin(d, sdEll(x, y, z, [0, 0.3, 0.17], [0.205, 0.19, 0.17]), 0.08);       // shoulders / chest
+  d = smin(d, sdEll(x, y, z, [0, 0.33, 0.3], [0.155, 0.14, 0.16]), 0.07);       // skull
+  d = smin(d, sdEll(ax, y, z, [0.092, 0.262, 0.31], [0.105, 0.095, 0.125]), 0.05); // cheek pouches
+  d = smin(d, sdEll(x, y, z, [0, 0.278, 0.42], [0.082, 0.076, 0.11]), 0.05);    // muzzle
+  d = smin(d, sdEll(x, y, z, [0, 0.27, 0.495], [0.036, 0.034, 0.036]), 0.03);   // nose pad
+  d = smin(d, sdEll(x, y, z, [0, 0.3, -0.485], [0.03, 0.028, 0.045]), 0.025);   // tail stub
+  d = smin(d, sdEll(ax, y, z, [0.165, 0.235, -0.19], [0.1, 0.14, 0.16]), 0.05); // thigh / haunch
+  d = smin(d, sdCap(ax, y, z, LEG[0], LEG[1], 0.036), 0.035);                     // shin
+  d = smin(d, sdCap(ax, y, z, FOOT[0], FOOT[1], 0.022), 0.02);                    // long hind foot
+  d = smin(d, sdCap(ax, y, z, ARM[0], ARM[1], 0.036), 0.04);                      // upper arm
+  d = smin(d, sdCap(ax, y, z, ARM[1], ARM[2], 0.022), 0.015);                     // forearm + hand
+  return d;
 }
-const NZ = 26, NA = 22;
-const ringZ = (s) => Z0 + (Z1 - Z0) * (1 - Math.cos(PI * s)) / 2;
-const ringA = (u) => -PI / 2 + u * PI * 2; // seam under the belly
-function surf(s, u) {
-  const z = ringZ(s);
-  const { w, h, cy } = prof(z);
-  const hb = Math.min(h, cy - 0.028);
-  const a = ringA(u), ca = Math.cos(a), sa = Math.sin(a);
-  return { x: w * ca, y: cy + (sa > 0 ? h : hb) * sa, z, nx: ca, ny: sa, w, h };
+function sculptNormal(x, y, z, out = [0, 0, 0]) {
+  const e = 0.003;
+  const nx = sculpt(x + e, y, z) - sculpt(x - e, y, z), ny = sculpt(x, y + e, z) - sculpt(x, y - e, z), nz = sculpt(x, y, z + e) - sculpt(x, y, z - e);
+  const l = Math.hypot(nx, ny, nz) || 1; out[0] = nx / l; out[1] = ny / l; out[2] = nz / l; return out;
+}
+// march from o along dir until we hit the skin
+function skinHit(o, dir) {
+  let t = 0;
+  for (let i = 0; i < 400; i++) { const d = sculpt(o[0] + dir[0] * t, o[1] + dir[1] * t, o[2] + dir[2] * t); if (d < 0.0005) break; t += Math.max(0.001, d * 0.8); }
+  return [o[0] + dir[0] * t, o[1] + dir[1] * t, o[2] + dir[2] * t];
 }
 
 // rest positions of bones (model space)
-const SPINE_P = new THREE.Vector3(0, 0.07 + LIFT, -0.3);
-const HEAD_P = new THREE.Vector3(0, 0.27 + LIFT, 0.2);
+const SPINE_P = new THREE.Vector3(0, 0.12, -0.28);
+const HEAD_P = new THREE.Vector3(0, 0.31, 0.2);
+const SHOULDER = new THREE.Vector3(...ARM[0]);
+const HIP = new THREE.Vector3(0.168, 0.17, -0.15);
 
-function buildGeo(breed) {
-  return cachedGeo('hamsterSkin_' + breed, () => {
-    const sh = BREEDS[breed];
-    const pos = [], uv = [], si = [], sw = [], idx = [];
-    for (let i = 0; i <= NZ; i++) {
-      const s = i / NZ;
-      for (let j = 0; j <= NA; j++) {
-        const u = j / NA;
-        const p = surf(s, u);
-        let { x, y, z } = p;
-        if (sh.shaggy && p.w > 0) {
-          const jj = j % NA;
-          const f = 1 + (hash1(i * 31 + jj * 7) - 0.5) * 0.09 * smooth(0.2, -0.3, z) * smooth(-0.6, 0.2, p.ny);
-          x *= f; y = lerp(p.y - (p.y - 0.24) * 0, 0.24 + (y - 0.24) * f, 1);
-        }
-        pos.push(x, y, z);
-        uv.push(u, s);
-        const ws = smooth(-0.44, -0.04, z), wh = smooth(0.1, 0.3, z);
-        const wHead = wh, wSpine = (1 - wh) * ws, wBody = (1 - wh) * (1 - ws);
-        si.push(0, 1, 2, 0); sw.push(wBody, wSpine, wHead, 0);
+// texture space -> body direction (used by the fur painter)
+function texSurf(s, u) {
+  const a = -PI / 2 + u * PI * 2, nx = Math.cos(a), ny = Math.sin(a);
+  return { x: nx * 0.3, y: AXIS_Y + ny * 0.3, z: Z0 + s * (Z1 - Z0), nx, ny };
+}
+
+function buildGeo() {
+  return cachedGeo('hamsterSculpt', () => {
+    const h = 0.019, ox = -0.34, oy = -0.03, oz = -0.6;
+    const NX = Math.ceil(0.68 / h) + 1, NY = Math.ceil(0.66 / h) + 1, NZ = Math.ceil(1.2 / h) + 1;
+    const F = new Float32Array(NX * NY * NZ), I = (i, j, k) => i + NX * (j + NY * k);
+    for (let k = 0; k < NZ; k++) for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) F[I(i, j, k)] = sculpt(ox + i * h, oy + j * h, oz + k * h);
+    // surface nets: one vertex per sign-changing cell, snapped onto the surface
+    const cellV = new Int32Array(NX * NY * NZ).fill(-1), V = [];
+    const corner = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
+    const edges = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
+    const nrm = [0, 0, 0];
+    for (let k = 0; k < NZ - 1; k++) for (let j = 0; j < NY - 1; j++) for (let i = 0; i < NX - 1; i++) {
+      const f = corner.map(([a, b, c]) => F[I(i + a, j + b, k + c)]);
+      let inside = 0; for (const v of f) if (v < 0) inside++;
+      if (inside === 0 || inside === 8) continue;
+      let sx = 0, sy = 0, sz = 0, n = 0;
+      for (const [a, b] of edges) {
+        if ((f[a] < 0) === (f[b] < 0)) continue;
+        const t = f[a] / (f[a] - f[b]), A = corner[a], B = corner[b];
+        sx += A[0] + (B[0] - A[0]) * t; sy += A[1] + (B[1] - A[1]) * t; sz += A[2] + (B[2] - A[2]) * t; n++;
       }
+      let px = ox + (i + sx / n) * h, py = oy + (j + sy / n) * h, pz = oz + (k + sz / n) * h;
+      for (let it = 0; it < 2; it++) { const d = sculpt(px, py, pz); sculptNormal(px, py, pz, nrm); px -= nrm[0] * d; py -= nrm[1] * d; pz -= nrm[2] * d; }
+      cellV[I(i, j, k)] = V.length / 3; V.push(px, py, pz);
     }
-    for (let i = 0; i < NZ; i++) for (let j = 0; j < NA; j++) {
-      const a = i * (NA + 1) + j, b = a + NA + 1;
-      idx.push(a, a + 1, b, a + 1, b + 1, b);
+    const tris = [];
+    const quad = (a, b, c, d) => { if (a < 0 || b < 0 || c < 0 || d < 0) return; tris.push(a, b, c, a, c, d); };
+    for (let k = 1; k < NZ - 1; k++) for (let j = 1; j < NY - 1; j++) for (let i = 1; i < NX - 1; i++) {
+      const s0 = F[I(i, j, k)] < 0;
+      if (s0 !== (F[I(i + 1, j, k)] < 0)) quad(cellV[I(i, j - 1, k - 1)], cellV[I(i, j, k - 1)], cellV[I(i, j, k)], cellV[I(i, j - 1, k)]);
+      if (s0 !== (F[I(i, j + 1, k)] < 0)) quad(cellV[I(i - 1, j, k - 1)], cellV[I(i, j, k - 1)], cellV[I(i, j, k)], cellV[I(i - 1, j, k)]);
+      if (s0 !== (F[I(i, j, k + 1)] < 0)) quad(cellV[I(i - 1, j - 1, k)], cellV[I(i, j - 1, k)], cellV[I(i, j, k)], cellV[I(i - 1, j, k)]);
+    }
+    // de-index: per-triangle winding fix (face normal must follow the field gradient) + uv seam fix
+    const pos = [], nor = [], uv = [], col = [], si = [], sw = [];
+    const sm = (a, b, x) => smooth(a, b, x);
+    const P = (q) => [V[q * 3], V[q * 3 + 1], V[q * 3 + 2]];
+    for (let t = 0; t < tris.length; t += 3) {
+      let a = P(tris[t]), b = P(tris[t + 1]), c = P(tris[t + 2]);
+      const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+      const fn = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+      sculptNormal((a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3, nrm);
+      if (fn[0] * nrm[0] + fn[1] * nrm[1] + fn[2] * nrm[2] < 0) { const tmp = b; b = c; c = tmp; }
+      const tri = [a, b, c];
+      const us = tri.map(([x, y]) => { const ang = Math.atan2(y - AXIS_Y, x); let u = (ang + PI / 2) / (2 * PI); u -= Math.floor(u); return u; });
+      if (Math.max(...us) - Math.min(...us) > 0.5) for (let q = 0; q < 3; q++) if (us[q] < 0.5) us[q] += 1;
+      tri.forEach(([x, y, z], q) => {
+        pos.push(x, y, z);
+        const n = sculptNormal(x, y, z); nor.push(n[0], n[1], n[2]);
+        uv.push(us[q], (z - Z0) / (Z1 - Z0));
+        // pink bare soles / palms
+        const pink = sm(0.04, 0.012, y);
+        col.push(1 - pink * 0.02, 1 - pink * 0.3, 1 - pink * 0.26);
+        // skin weights: 0 body, 1 spine, 2 head, 3..6 legs (FL, FR, HL, HR)
+        const ax = Math.abs(x), side = x < 0 ? 0 : 1;
+        const wF = sm(0.19, 0.1, y) * sm(0.035, 0.075, ax) * sm(0.11, 0.16, z);
+        const wH = sm(0.16, 0.085, y) * sm(0.09, 0.14, ax) * sm(0.02, -0.04, z);
+        const wl = Math.max(wF, wH), rest = 1 - wl;
+        const wHead = sm(0.13, 0.25, z), wSpine = (1 - wHead) * sm(-0.42, -0.05, z);
+        si.push(0, 1, 2, wF >= wH ? 3 + side : 5 + side);
+        sw.push(rest * (1 - wHead - wSpine), rest * wSpine, rest * wHead, wl);
+      });
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(si, 4));
     g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw, 4));
-    g.setIndex(idx);
-    g.computeVertexNormals();
-    // weld normals at the uv seam and the poles
-    const n = g.attributes.normal, v = new THREE.Vector3();
-    for (let i = 0; i <= NZ; i++) {
-      const r0 = i * (NA + 1);
-      if (i === 0 || i === NZ) {
-        v.set(0, 0, i === 0 ? -1 : 1);
-        for (let j = 0; j <= NA; j++) n.setXYZ(r0 + j, v.x, v.y, v.z);
-      } else {
-        v.set(n.getX(r0) + n.getX(r0 + NA), n.getY(r0) + n.getY(r0 + NA), n.getZ(r0) + n.getZ(r0 + NA)).normalize();
-        n.setXYZ(r0, v.x, v.y, v.z); n.setXYZ(r0 + NA, v.x, v.y, v.z);
-      }
-    }
-    g.computeBoundingSphere();
+    g.computeBoundingBox(); g.computeBoundingSphere();
     return g;
   });
 }
@@ -212,7 +251,7 @@ function paintFur(ctx, breed, seed) {
   const darkPanda = hex(sh.spot || '#000000');
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const u = (x + 0.5) / W, s = 1 - (y + 0.5) / H;
-    const p = surf(s, u);
+    const p = texSurf(s, u);
     const { z, nx, ny } = p;
     const n1 = N(p.x * 6 + 3, p.y * 6, z * 6) - 0.5;
     const n2 = N(p.x * 22, p.y * 22 + 5, z * 22) - 0.5;
@@ -544,18 +583,10 @@ ANIMS.wheel = { ...ANIMS.run };
 export const HAMSTER_ANIMS = Object.keys(ANIMS);
 
 // expressions: lid = top eyelid closure (0..1), tilt = lid slant (+ inner side lower), bead scale, x = dead
+// No cartoon faces: eyes are real beads that are open or closed (blink, sleep, pain, death).
 const EXPR = {
-  normal: { lid: 0 },
-  happy: { lid: 0.45, bottom: 0.25 },
-  half: { lid: 0.5 },
-  squint: { lid: 0.62, bottom: 0.2 },
-  sad: { lid: 0.42, tilt: -0.35 },
-  hurt: { lid: 1 },
-  closed: { lid: 1 },
-  dead: { x: true },
-  sleep: { lid: 1 },
-  angry: { lid: 0.4, tilt: 0.45 },
-  scared: { lid: 0, bead: 1.12 },
+  normal: { lid: 0 }, happy: { lid: 0 }, half: { lid: 0 }, squint: { lid: 0 }, sad: { lid: 0 },
+  angry: { lid: 0 }, scared: { lid: 0 }, hurt: { lid: 1 }, closed: { lid: 1 }, dead: { lid: 1 }, sleep: { lid: 1 },
 };
 export const HAMSTER_EXPRESSIONS = ['normal', 'happy', 'sad', 'hurt', 'dead', 'sleep', 'angry', 'scared', 'squint'];
 
@@ -568,7 +599,7 @@ class HamsterModel {
     this.seedOff = (hashStr(String(seed)) % 997) / 997 * 3.7;
     const total = size * sh.scale;
     this.radius = 0.45 * total;
-    this.height = (0.62 + LIFT) * total;
+    this.height = 0.6 * total;
     this.moveFactor = 1;
 
     const root = new THREE.Group();
@@ -584,68 +615,67 @@ class HamsterModel {
     const rig = new THREE.Group(); rig.position.y = 0.22; model.add(rig); this.rig = rig;
     const inner = new THREE.Group(); inner.position.y = -0.22; rig.add(inner);
 
-    const furMat = lambert({ map: furTexture(breed, seed % 32) });
-    const mesh = new THREE.SkinnedMesh(buildGeo(breed), furMat);
+    const geo = buildGeo();
+    const furMat = lambert({ map: furTexture(breed, seed % 32), vertexColors: true });
+    const mesh = new THREE.SkinnedMesh(geo, furMat);
     mesh.frustumCulled = false;
     const bBody = new THREE.Bone(), bSpine = new THREE.Bone(), bHead = new THREE.Bone();
     bSpine.position.copy(SPINE_P);
     bHead.position.copy(HEAD_P).sub(SPINE_P);
     bBody.add(bSpine); bSpine.add(bHead);
+    // leg bones: shoulders hang off the spine, hips off the body
+    const mkLeg = (parent, at, side) => {
+      const b = new THREE.Bone(); b.position.copy(at).setX(at.x * side);
+      if (parent === bSpine) b.position.sub(SPINE_P);
+      b.userData = { side }; parent.add(b); return b;
+    };
+    this.legFL = mkLeg(bSpine, SHOULDER, -1); this.legFR = mkLeg(bSpine, SHOULDER, 1);
+    this.legHL = mkLeg(bBody, HIP, -1); this.legHR = mkLeg(bBody, HIP, 1);
     mesh.add(bBody);
     inner.add(mesh);
     mesh.updateMatrixWorld(true);
-    mesh.bind(new THREE.Skeleton([bBody, bSpine, bHead]));
+    mesh.bind(new THREE.Skeleton([bBody, bSpine, bHead, this.legFL, this.legFR, this.legHL, this.legHR]));
     this.mesh = mesh; this.spine = bSpine; this.head = bHead;
 
-    const toHead = (x, y, z) => new THREE.Vector3(x, y, z).sub(HEAD_P);
-    const toSpine = (x, y, z) => new THREE.Vector3(x, y, z).sub(SPINE_P);
+    const toHead = (p) => new THREE.Vector3(p[0], p[1], p[2]).sub(HEAD_P);
 
     // materials
-    const bellyMat = lambert({ color: sh.belly });
-    const legMat = lambert({ map: legTexture(breed) });
-    const pinkMat = lambert({ color: breed === 'black' ? '#c48a90' : '#f2a6aa' });
     const earMat = lambert({ color: sh.ear });
     const earIn = new THREE.MeshLambertMaterial({ color: sh.earIn, side: THREE.BackSide }); earIn.userData.shared = true;
     const eyeMat = new THREE.MeshPhongMaterial({ color: sh.redEyes ? '#8a1020' : '#1e0e08', specular: '#ffffff', shininess: 60 });
     eyeMat.userData.shared = true;
     const specMat = basic({ color: '#ffffff' });
     const lidMat = lambert({ color: sh.lid });
-    const xMat = basic({ color: '#1a1414' });
 
-    // legs: pivots hidden inside the body; only paws peek out
-    const mkLeg = (parent, at, paw, side, limbGeo = G.limb()) => {
-      const g = new THREE.Group(); g.position.copy(at);
-      const limb = new THREE.Mesh(limbGeo, legMat);
-      const p = new THREE.Mesh(paw, pinkMat);
-      const ext = new THREE.Group(); ext.add(limb, p);
-      g.add(ext);
-      g.userData = { side, ext };
-      parent.add(g);
-      return g;
-    };
-    this.legFL = mkLeg(bSpine, toSpine(-0.1, 0.125, 0.2), G.pawF(), -1);
-    this.legFR = mkLeg(bSpine, toSpine(0.1, 0.125, 0.2), G.pawF(), 1);
-    this.legHL = mkLeg(bBody, new THREE.Vector3(-0.19, 0.127, -0.25), G.pawH(), -1, G.limbH());
-    this.legHR = mkLeg(bBody, new THREE.Vector3(0.19, 0.127, -0.25), G.pawH(), 1, G.limbH());
-    const tail = new THREE.Mesh(G.tail(), lambert({ color: sh.top }));
-    tail.position.set(0, 0.2 + LIFT, -0.445); bBody.add(tail);
-
-    // nose, mouth, whiskers
-    const nose = new THREE.Mesh(G.nose(), lambert({ color: breed === 'black' ? '#b07880' : '#e88f9b' }));
-    nose.position.copy(toHead(0, 0.216 + LIFT, Z1 - 0.004)); nose.scale.set(1.2, 0.9, 0.9);
+    // nose, teeth, whiskers: placed on the sculpted skin
+    const nTip = skinHit([0, 0.272, 0.8], [0, 0, -1]);
+    const nose = new THREE.Mesh(G.nose(), lambert({ color: breed === 'black' ? '#a07078' : '#e3909a' }));
+    nose.position.copy(toHead([nTip[0], nTip[1] + 0.006, nTip[2] - 0.012])); nose.scale.set(1.2, 0.85, 0.8);
     bHead.add(nose); this.nose = nose;
     const teeth = new THREE.Group();
     for (const sd of [-1, 1]) { const tt = new THREE.Mesh(G.teeth(), basic({ color: '#fff6dc' })); tt.position.x = sd * 0.005; teeth.add(tt); }
-    teeth.position.copy(toHead(0, 0.19 + LIFT, Z1 - 0.03)); teeth.rotation.x = 0.3; teeth.visible = false;
+    teeth.position.copy(toHead([0, nTip[1] - 0.05, nTip[2] - 0.03])); teeth.rotation.x = 0.3; teeth.visible = false;
     bHead.add(teeth); this.teeth = teeth;
-    const wk = new THREE.LineSegments(G.whiskers(), whiskerMat(sh.whisker || '#f2ece4'));
-    bHead.add(wk); this.whiskers = wk;
+    {
+      const pts = [];
+      for (const sd of [-1, 1]) {
+        const root = skinHit([sd * 0.2, nTip[1] - 0.015, nTip[2] - 0.045], [-sd, 0, 0]);
+        for (let i = 0; i < 4; i++) {
+          const a = toHead(root);
+          pts.push(a.x, a.y, a.z, a.x + sd * (0.2 + i * 0.015), a.y + 0.02 - i * 0.028, a.z - 0.05 - i * 0.025);
+        }
+      }
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+      const wk = new THREE.LineSegments(g, whiskerMat(sh.whisker || '#f2ece4'));
+      bHead.add(wk); this.whiskers = wk;
+    }
 
-    // ears: small cups set back on top of the head
+    // ears: thin cups standing on the back of the skull
     this.ears = [];
     for (const sd of [-1, 1]) {
       const e = new THREE.Group();
-      { const ep = prof(0.2); e.position.copy(toHead(sd * ep.w * 0.6, ep.cy + ep.h * 0.82, 0.2)); e.scale.set(1.05, 1.15, 1.05); }
+      const ep = skinHit([sd * 0.1, 0.7, 0.245], [0, -1, 0]);
+      e.position.copy(toHead([ep[0], ep[1] - 0.012, ep[2]])); e.scale.set(0.95, 1.1, 0.95);
       const pv = new THREE.Group(); e.add(pv);
       const o = new THREE.Mesh(G.earCup(), earMat), i = new THREE.Mesh(G.earCup(), earIn);
       i.scale.setScalar(0.9); i.position.z = 0.004;
@@ -654,29 +684,23 @@ class HamsterModel {
       bHead.add(e); this.ears.push(e);
     }
 
-    // eyes: glossy beads on the sides of the head
+    // eyes: dark glossy beads set into the skin of the head, facing along the skin normal
     this.eyes = [];
-    const ER = 0.038;
+    const ER = 0.036;
     for (const sd of [-1, 1]) {
       const eg = new THREE.Group();
-      const ez = 0.325, pr = prof(ez);
-      const sa = 0.36, ca = Math.sqrt(1 - sa * sa);
-      eg.position.copy(toHead(sd * pr.w * ca * 0.985, pr.cy + pr.h * sa * 0.985, ez));
-      eg.rotation.set(-0.3, sd * 1.2, 0, 'YXZ');
+      const sp = skinHit([sd * 0.4, 0.355, 0.37], [-sd, 0, 0]);
+      const n = sculptNormal(sp[0], sp[1], sp[2]);
+      eg.position.copy(toHead([sp[0] - n[0] * ER * 0.35, sp[1] - n[1] * ER * 0.35, sp[2] - n[2] * ER * 0.35]));
+      const zA = new THREE.Vector3(...n), xA = new THREE.Vector3(0, 1, 0).cross(zA).normalize(), yA = zA.clone().cross(xA);
+      eg.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(xA, yA, zA));
       bHead.add(eg);
-      const bead = new THREE.Mesh(G.eye(), eyeMat); bead.scale.set(ER, ER * 1.05, ER * 0.8);
-      const spec = new THREE.Mesh(G.spec(), specMat); spec.position.set(-sd * 0.012, 0.016, ER * 0.72);
+      const bead = new THREE.Mesh(G.eye(), eyeMat); bead.scale.set(ER * 1.05, ER, ER * 0.8);
+      const spec = new THREE.Mesh(G.spec(), specMat); spec.position.set(0.009, 0.013, ER * 0.72);
       const beadG = new THREE.Group(); beadG.add(bead, spec);
-      const lidG = new THREE.Group(); // rotate around local Z to tilt
-      const lids = {};
-      for (const k of [0.3, 0.42, 0.55, 1]) {
-        const l = new THREE.Mesh(G.lid(k), lidMat); l.scale.setScalar(ER * 1.14); l.visible = false; lidG.add(l); lids[k] = l;
-      }
-      const bottom = new THREE.Mesh(G.lid(0.3), lidMat); bottom.scale.setScalar(ER * 1.12); bottom.rotation.x = PI; bottom.visible = false;
-      const xg = new THREE.Group(); xg.position.z = ER * 0.6;
-      for (const r of [PI / 4, -PI / 4]) { const b = new THREE.Mesh(G.xbar(), xMat); b.rotation.z = r; xg.add(b); }
-      eg.add(beadG, lidG, bottom, xg);
-      eg.userData = { beadG, lidG, lids, bottom, xg, sd };
+      const lid = new THREE.Mesh(G.lid(1), lidMat); lid.scale.setScalar(ER * 1.12); lid.visible = false;
+      eg.add(beadG, lid);
+      eg.userData = { beadG, lid, sd };
       this.eyes.push(eg);
     }
 
@@ -729,17 +753,7 @@ class HamsterModel {
     this._lastExpr = name;
     if (!blink) this.expression = name === 'closed' && this.userExpr === 'normal' && !this.animDef.expr ? 'normal' : name;
     const ex = EXPR[name] || EXPR.normal;
-    for (const eg of this.eyes) {
-      const u = eg.userData;
-      u.beadG.visible = !ex.x;
-      u.xg.visible = !!ex.x;
-      u.beadG.scale.setScalar(ex.bead || 1);
-      let best = null;
-      if (ex.lid > 0) best = [0.3, 0.42, 0.55, 1].reduce((a, b) => (Math.abs(b - ex.lid) < Math.abs(a - ex.lid) ? b : a));
-      for (const k in u.lids) u.lids[k].visible = +k === best;
-      u.lidG.rotation.z = (ex.tilt || 0) * u.sd;
-      u.bottom.visible = !!ex.bottom;
-    }
+    for (const eg of this.eyes) { eg.userData.lid.visible = ex.lid >= 1; eg.userData.beadG.visible = ex.lid < 1; }
   }
 
   _applyPose(t) {
@@ -758,7 +772,7 @@ class HamsterModel {
     this.head.position.set(HEAD_P.x - SPINE_P.x + p.hx, HEAD_P.y - SPINE_P.y + p.hyo, HEAD_P.z - SPINE_P.z);
     this.head.scale.set(p.cheek, 1, 1);
     const L = [[this.legFL, p.fl, p.splayF, p.extF], [this.legFR, p.fr, p.splayF, p.extF], [this.legHL, p.hl, p.splayH, p.extH], [this.legHR, p.hrr, p.splayH, p.extH]];
-    for (const [lg, rx, sp, ex] of L) { lg.rotation.set(rx, 0, lg.userData.side * sp); lg.userData.ext.scale.set(1, ex, 1); lg.visible = ex >= 0.5; }
+    for (const [lg, rx, sp, ex] of L) { lg.rotation.set(rx * 0.8, 0, lg.userData.side * sp); lg.scale.set(1, Math.max(0.35, ex), 1); }
     this.nose.scale.set(1.1 * p.nose, 0.85 * p.nose, 0.9);
     this.whiskers.rotation.x = -p.whisk;
     for (const e of this.ears) {

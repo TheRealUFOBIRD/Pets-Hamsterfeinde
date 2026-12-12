@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import { createHamsterModel } from '../js/gfx/hamster.js';
 const q = new URLSearchParams(location.search);
 const breeds = (q.get('b') || 'golden,black,panda,white').split(',');
-const anim = q.get('anim') || 'idle';
+const anims = (q.get('anim') || 'idle').split(',');
 const W = +(q.get('w') || 300), H = Math.round(W * 0.76);
 const cv = document.getElementById('c');
 const r = new THREE.WebGLRenderer({ canvas: cv, antialias: false, preserveDrawingBuffer: true });
@@ -22,7 +22,7 @@ scene.add(new THREE.HemisphereLight('#ffffff', '#b8a890', 1.6));
 const sun = new THREE.DirectionalLight('#fff4e0', 1.6); sun.position.set(2, 5, 3); scene.add(sun);
 const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshLambertMaterial({ color: '#f2eee6' }));
 floor.rotation.x = -Math.PI / 2; scene.add(floor);
-const models = breeds.map((b, i) => { const m = createHamsterModel({ breed: b, seed: 3 }); m.object3D.position.x = i * 6; m.setAnim(anim); scene.add(m.object3D); return m; });
+const models = breeds.map((b, i) => { const m = createHamsterModel({ breed: b, seed: 3 }); m.object3D.position.x = i * 6; m.setAnim(anims[i] || anims[0]); scene.add(m.object3D); return m; });
 const cam = new THREE.PerspectiveCamera(30, W / H, 0.05, 50);
 let t = 0;
 function frame() {
