@@ -14,7 +14,7 @@ const anims = (q.get('anim') || 'idle').split(',');
 const W = +(q.get('w') || 300), H = Math.round(W * 0.76);
 const cv = document.getElementById('c');
 const r = new THREE.WebGLRenderer({ canvas: cv, antialias: false, preserveDrawingBuffer: true });
-const one = q.has('one'); const cols = one ? 1 : 2;
+const one = q.has('one'); const cols = one ? 1 : 3;
 r.setSize(W * cols, H * breeds.length);
 r.setScissorTest(true);
 const scene = new THREE.Scene();
@@ -22,20 +22,20 @@ scene.add(new THREE.HemisphereLight('#ffffff', '#b8a890', 1.6));
 const sun = new THREE.DirectionalLight('#fff4e0', 1.6); sun.position.set(2, 5, 3); scene.add(sun);
 const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshLambertMaterial({ color: '#f2eee6' }));
 floor.rotation.x = -Math.PI / 2; scene.add(floor);
-const models = breeds.map((b, i) => { const m = createHamsterModel({ breed: b, seed: 3 }); m.object3D.position.x = i * 6; m.setAnim(anims[i] || anims[0]); scene.add(m.object3D); return m; });
+const models = breeds.map((b, i) => { const m = createHamsterModel({ breed: b, seed: 3 }); m.object3D.position.x = i * 30; m.setAnim(anims[i] || anims[0]); scene.add(m.object3D); return m; });
 const cam = new THREE.PerspectiveCamera(30, W / H, 0.05, 50);
 let t = 0;
 function frame() {
   t += 1 / 60;
   models.forEach((m) => m.update(1 / 60));
   breeds.forEach((b, i) => {
-    const x = i * 6, y = (breeds.length - 1 - i) * H;
-    // ref 4 angle: looking down from front-left
-    cam.position.set(x - 1.45 * (one ? 0.85 : 1), 1.55 * (one ? 0.85 : 1), 1.75 * (one ? 0.85 : 1)); cam.lookAt(x, 0.28, 0.05); cam.updateProjectionMatrix();
-    r.setViewport(0, y, W, H); r.setScissor(0, y, W, H); r.setClearColor('#f4efe6'); r.render(scene, cam);
-    if (one) return;
-    cam.position.set(x + 2.4, 0.55, 0.05); cam.lookAt(x, 0.3, 0.05);
-    r.setViewport(W, y, W, H); r.setScissor(W, y, W, H); r.render(scene, cam);
+    const x = i * 30, y = (breeds.length - 1 - i) * H;
+    // three reference angles: ref 4 (above, front-left), ref 3 (left side, slightly front + above), ref 1 (high, front-right)
+    const views = [[-1.05, 1.15, 1.25], [-1.75, 0.75, 0.55], [1.2, 1.6, 0.9]];
+    views.slice(0, cols).forEach(([vx, vy, vz], c) => {
+      cam.position.set(x + vx, vy, vz); cam.lookAt(x, 0.2, 0.0); cam.updateProjectionMatrix();
+      r.setViewport(c * W, y, W, H); r.setScissor(c * W, y, W, H); r.setClearColor('#f4efe6'); r.render(scene, cam);
+    });
   });
   requestAnimationFrame(frame);
 }
