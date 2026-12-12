@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hamsterfeinde — audio test</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; background: #fff8e8; color: #4a3520; margin: 16px; }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 8px 0 14px;
+         padding: 8px 10px; background: #ffe7b8; border-radius: 10px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px; }
+  button { font: inherit; padding: 6px 8px; border-radius: 8px; border: 2px solid #c9964f; background: #fff;
+           color: #4a3520; cursor: pointer; text-align: left; display: flex; justify-content: space-between; gap: 6px; }
+  button:hover { background: #fff1d6; }
+  button.loop { border-style: dashed; }
+  button.on { background: #9fd7a0; border-color: #4f9a51; }
+  .st { font-size: 11px; padding: 1px 5px; border-radius: 6px; background: #ddd; white-space: nowrap; }
+  .st.ok { background: #bfe8c0; } .st.error { background: #f4b3b3; } .st.loading, .st.pending { background: #f0e2a8; }
+  #summary { font-weight: bold; }
+  label { display: inline-flex; gap: 4px; align-items: center; }
+</style>
+</head>
+<body>
+<h1>Audio test — Pet's Hamsterfeinde</h1>
+<div class="bar">
+  <button id="init">Init audio</button>
+  <span id="summary">not initialised (click anything)</span>
+  <label><input type="checkbox" id="mute"> muted</label>
+  <label>volume <input type="range" id="vol" min="0" max="1" step="0.05"></label>
+  <label>rate <input type="number" id="rate" value="1" step="0.1" min="0.1" max="4" style="width:5em"></label>
+  <label>detune <input type="number" id="detune" value="0" step="50" style="width:5em"></label>
+  <span id="ctx"></span>
+</div>
+<div class="grid" id="grid"></div>
+
+<script type="module">
+  import { initAudio, sfx, loop, setMuted, isMuted, setVolume, getVolume, ALL_SOUNDS, audioStatus } from '../js/audio/audio.js';
+
+  const $ = (id) => document.getElementById(id);
+  const loops = new Map();
+  const buttons = new Map();
+
+  $('mute').checked = isMuted();
+  $('vol').value = getVolume();
+  $('mute').onchange = () => setMuted($('mute').checked);
+  $('vol').oninput = () => setVolume(+$('vol').value);
+
+  let started = null;
+  function start() {
+    if (!started) {
+      started = initAudio().then(() => {
+        const s = audioStatus();
+        const files = Object.entries(s.files);
+        const ok = files.filter(([, v]) => v === 'ok').length;
+        const bad = files.filter(([, v]) => v !== 'ok').map(([f]) => f);
+        console.log(`[audio-test] decoded ${ok}/${files.length} files as ${s.format}` + (bad.length ? ` — FAILED: ${bad.join(', ')}` : ' — all OK'));
+        window.__audioTestResult = { ok, total: files.length, failed: bad, format: s.format, durations: s.duration };
+        refresh();
+      });
+    } else initAudio();
+    refresh();
+  }
+  window.addEventListener('pointerdown', start, { capture: true });
+  window.addEventListener('keydown', start, { capture: true });
+  $('init').onclick = start;
+
+  const statusInfo = audioStatus();
+  for (const name of ALL_SOUNDS) {
+    const info = statusInfo.names[name];
+    const b = document.createElement('button');
+    if (info.loop) b.classList.add('loop');
+    b.innerHTML = `<span>${info.loop ? '⟳ ' : ''}${name}${info.file !== name ? ` <small>(${info.file})</small>` : ''}</span><span class="st"></span>`;
+    b.title = info.loop ? 'click: toggle loop (also works as one-shot via shift-click)' : 'click: play';
+    b.onclick = (e) => {
+      start();
+      const opts = { rate: +$('rate').value || 1, detune: +$('detune').value || 0 };
+      if (info.loop && !e.shiftKey) {
+        if (loops.has(name)) { loops.get(name).stop(); loops.delete(name); b.classList.remove('on'); }
+        else { loops.set(name, loop(name, { rate: opts.rate })); b.classList.add('on'); }
+      } else sfx(name, opts);
+    };
+    buttons.set(name, b);
+    $('grid').appendChild(b);
+  }
+
+  function refresh() {
+    const s = audioStatus();
+    $('ctx').textContent = `context: ${s.context}, format: ${s.format}`;
+    const files = Object.values(s.files);
+    const ok = files.filter((v) => v === 'ok').length;
+    if (s.context !== 'none') $('summary').textContent = `decoded ${ok}/${files.length} files`;
+    for (const [name, b] of buttons) {
+      const n = s.names[name];
+      const st = b.querySelector('.st');
+      const dur = s.duration[n.file];
+      st.className = 'st ' + n.status;
+      st.textContent = n.status === 'ok' ? `${dur}s` : n.status;
+    }
+  }
+  setInterval(refresh, 500);
+  refresh();
+</script>
+</body>
+</html>

@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>UI test — Pet's Hamsterfeinde</title>
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../css/style.css">
+  <style>
+    #dev {
+      position: fixed; right: 0; top: 50%; transform: translateY(-50%); z-index: 500;
+      font: 12px/1.3 system-ui, sans-serif; color: #eee;
+      background: rgba(20, 16, 28, 0.88); border-radius: 8px 0 0 8px; padding: 6px;
+      max-height: 90vh; overflow: auto; width: 150px;
+    }
+    #dev.min { width: auto; }
+    #dev.min .b { display: none; }
+    #dev button, #dev select { display: block; width: 100%; margin: 2px 0; font: inherit; padding: 3px 4px; cursor: pointer; }
+    #dev h4 { margin: 6px 0 2px; font-size: 11px; color: #aaa; text-transform: uppercase; }
+    #dev .log { font-family: monospace; font-size: 10px; color: #9f9; white-space: pre; max-height: 70px; overflow: hidden; }
+    #gallery {
+      position: fixed; inset: 20px; z-index: 400; background: #fffcee; border: 3px solid #3a2b35; border-radius: 12px;
+      overflow: auto; padding: 12px; display: none; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px;
+      font: 11px system-ui, sans-serif;
+    }
+    #gallery.on { display: grid; }
+    #gallery div { text-align: center; }
+    #gallery svg { width: 48px; height: 48px; image-rendering: pixelated; display: block; margin: 0 auto 2px; }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="ui-root"></div>
+  <div id="gallery"></div>
+  <div id="dev">
+    <button id="dev-min">UI test &#9776;</button>
+    <div class="b">
+      <h4>Screens</h4>
+      <button data-a="title">Title screen</button>
+      <button data-a="shop">Shop</button>
+      <button data-a="list">List picker</button>
+      <button data-a="dialog">Dialog + input</button>
+      <button data-a="speech">Speech (3 lines)</button>
+      <button data-a="panel">Hamster panel</button>
+      <h4>HUD</h4>
+      <button data-a="toasts">Toasts x4</button>
+      <button data-a="money+">Money +50</button>
+      <button data-a="money-">Money -40</button>
+      <button data-a="hint">Toggle hint</button>
+      <button data-a="meter">Toggle meters</button>
+      <button data-a="fade">Fade out/in</button>
+      <button data-a="inv">Toggle inventory</button>
+      <button data-a="hurt">Hurt Peanut</button>
+      <select id="mode">
+        <option>home</option><option>friend</option><option>travel</option><option>petting</option><option>title</option>
+      </select>
+      <button data-a="gallery">Icon gallery</button>
+      <h4>Sound hook</h4>
+      <div class="log" id="log"></div>
+    </div>
+  </div>
+  <script type="module" src="ui-test.js"></script>
+</body>
+</html>

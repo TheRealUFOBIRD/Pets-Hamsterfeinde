@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>World / physics / interaction test</title>
+  <link rel="stylesheet" href="../css/style.css">
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+    canvas#game { display: block; image-rendering: pixelated; touch-action: none; }
+    #ui-root { position: fixed; inset: 0; pointer-events: none; }
+    #devbar { position: fixed; left: 8px; top: 8px; z-index: 200; display: flex; gap: 6px; flex-wrap: wrap; max-width: 70vw; }
+    #devbar button { font: 600 12px sans-serif; padding: 5px 8px; border-radius: 6px; border: 2px solid #333; background: #fff8d8; cursor: pointer; }
+    #devbar button.on { background: #ffd23f; }
+    #devlog { position: fixed; left: 8px; bottom: 8px; z-index: 200; color: #fff; font: 11px monospace; background: rgba(0,0,0,.55); padding: 4px 6px; pointer-events: none; white-space: pre; }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="ui-root"></div>
+  <div id="devbar"></div>
+  <div id="devlog">probing modules…</div>
+  <script>
+  // Probe which real modules load (in a throwaway iframe), then build an import map that redirects
+  // missing/broken ones to dev/stubs/*. ?stubs=all forces stubs, ?stubs=none forces real modules.
+  (function () {
+    const MODS = {
+      'gfx/hamster.js': ['createHamsterModel'], 'gfx/fx.js': ['createFX'], 'gfx/hands.js': ['createHands'],
+      'gfx/travel.js': ['createTravelSet'], 'gfx/cage.js': ['createCage'], 'gfx/room.js': ['createRoom'],
+      'gfx/items.js': ['createItem'], 'game/brain.js': ['HamsterBrain'], 'game/sim.js': ['applyDamage', 'onThrown', 'petStroke'],
+      'game/state.js': ['makeHamster'], 'game/economy.js': ['addMoney'], 'game/data.js': ['FRIENDS'],
+      'ui/ui.js': ['hint', 'speech'], 'audio/audio.js': ['sfx'],
+    };
+    const STUBS = { 'gfx/hands.js': 'hands.js', 'gfx/travel.js': 'travel.js', 'gfx/cage.js': 'cage.js', 'gfx/room.js': 'room.js', 'gfx/items.js': 'items.js' };
+    const mode = new URLSearchParams(location.search).get('stubs') || 'auto';
+    function boot(ok) {
+      const imports = { three: '../lib/three.module.min.js' };
+      const used = [];
+      for (const k of Object.keys(MODS)) {
+        const useStub = STUBS[k] && (mode === 'all' || (mode !== 'none' && !ok[k]));
+        if (useStub) { imports['../js/' + k] = './stubs/' + STUBS[k]; used.push(k); }
+      }
+      window.__STUBBED = used;
+      const im = document.createElement('script');
+      im.type = 'importmap';
+      im.textContent = JSON.stringify({ imports });
+      document.head.appendChild(im);
+      const s = document.createElement('script');
+      s.type = 'module'; s.src = 'world-test.js';
+      document.body.appendChild(s);
+    }
+    if (mode !== 'auto') return boot({});
+    const fr = document.createElement('iframe');
+    fr.style.display = 'none';
+    const probe = `const M=${JSON.stringify(MODS)};const out={};
+      for (const [k,names] of Object.entries(M)) { try { const m = await import('../js/'+k); out[k] = names.every(n => n in m); } catch (e) { out[k] = false; } }
+      parent.postMessage({ worldProbe: out }, '*');`;
+    fr.srcdoc = `<!DOCTYPE html><script type="importmap">{"imports":{"three":"../lib/three.module.min.js"}}<\/script><canvas id="game"></canvas><script type="module">${probe}<\/script>`;
+    let done = false;
+    const finish = (ok) => { if (done) return; done = true; fr.remove(); boot(ok); };
+    window.addEventListener('message', (e) => { if (e.data && e.data.worldProbe) finish(e.data.worldProbe); });
+    setTimeout(() => finish({}), 5000);
+    document.body.appendChild(fr);
+  })();
+  </script>
+</body>
+</html>

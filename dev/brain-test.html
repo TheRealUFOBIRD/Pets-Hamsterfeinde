@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Brain test — Pet's Hamsterfeinde</title>
+<style>
+  body { margin: 0; font: 13px system-ui, sans-serif; background: #f4f1e6; color: #333; display: flex; gap: 12px; padding: 12px; }
+  canvas { background: #d9d2bf; border: 3px solid #b33; border-radius: 6px; cursor: crosshair; }
+  #side { width: 420px; display: flex; flex-direction: column; gap: 8px; }
+  .row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+  button { padding: 4px 8px; border-radius: 6px; border: 2px solid #5a8f3c; background: #e9f6df; cursor: pointer; }
+  button:hover { background: #d4efc0; }
+  #info { white-space: pre; font: 12px monospace; background: #fff; padding: 6px; border-radius: 6px; min-height: 150px; }
+  #log { font: 11px monospace; background: #fff; padding: 6px; border-radius: 6px; height: 260px; overflow-y: auto; }
+  .bar { display: inline-block; height: 7px; background: #ccc; width: 80px; vertical-align: middle; }
+</style>
+</head>
+<body>
+<div>
+  <canvas id="cv" width="760" height="480"></canvas>
+  <div class="row" style="margin-top:6px">
+    Speed: <button data-speed="1">1x</button><button data-speed="5">5x</button><button data-speed="20">20x</button><button data-speed="0">pause</button>
+    &nbsp; <label><input type="checkbox" id="treatMode"> click drops treat</label>
+    &nbsp; <span id="clock"></span>
+  </div>
+</div>
+<div id="side">
+  <div class="row">
+    <button id="add">+ hamster</button><button id="bowl">fill bowl</button><button id="water">refill water</button>
+    <button id="clean">clean</button><button id="night">+6 h</button>
+  </div>
+  <div class="row">Selected:
+    <button id="poke">poke</button><button id="petg">pet good</button><button id="petb">pet bad</button>
+    <button id="pick">pick+drop</button><button id="throw">throw (25)</button><button id="hit">treat hit</button>
+    <button id="starve">make hungry</button><button id="tire">make tired</button>
+  </div>
+  <div id="info"></div>
+  <div id="log"></div>
+</div>
+<script type="module">
+import { state, newGame, makeHamster, setStorageBackend } from '../js/game/state.js';
+const mem = new Map();   // never touch the real save from this test page
+setStorageBackend({ getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v), removeItem: (k) => mem.delete(k) });
+import * as sim from '../js/game/sim.js';
+import { addMoney } from '../js/game/economy.js';
+import { HamsterBrain } from '../js/game/brain.js';
+import { bus } from '../js/core/events.js';
+
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const S = 90; // px per unit
+const region = { minX: -3.6, maxX: 3.6, minZ: -2.2, maxZ: 2.2, y: 0.3, inCage: true };
+const toPx = (x, z) => [cv.width / 2 + x * S, cv.height / 2 + z * S];
+const fromPx = (px, py) => [(px - cv.width / 2) / S, (py - cv.height / 2) / S];
+
+newGame();
+state.cage.bowl.fill = 1;
+const items = {
+  bowl: { type: 'food_bowl' }, bottle: { type: 'water_bottle' }, house: { type: 'house' },
+  wheel: { type: 'wheel' }, ball: { type: 'ball' }, chew: { type: 'chew_toy' }, seesaw: { type: 'seesaw' },
+};
+const uses = [
+  { kind: 'eat', x: -1.6, y: 0.3, z: 0.7, facing: 0, item: items.bowl, occupiedBy: null },
+  { kind: 'drink', x: -2.8, y: 0.3, z: -1.9, facing: 0, item: items.bottle, occupiedBy: null },
+  { kind: 'sleep', x: 2.4, y: 0.3, z: -0.9, facing: 0, item: items.house, occupiedBy: null },
+  { kind: 'hide', x: 2.4, y: 0.3, z: -0.3, facing: 0, item: items.house, occupiedBy: null },
+  { kind: 'run', x: 0.5, y: 0.3, z: -1.4, facing: 0, item: items.wheel, occupiedBy: null },
+  { kind: 'play', x: 1.0, y: 0.3, z: 1.4, facing: 0, item: items.ball, occupiedBy: null },
+  { kind: 'play', x: -2.6, y: 0.3, z: 1.6, facing: 0, item: items.seesaw, occupiedBy: null },
+  { kind: 'chew', x: -0.6, y: 0.3, z: 1.6, facing: 0, item: items.chew, occupiedBy: null },
+];
+const treats = [];
+const ents = [];
+let selected = null, speed = 1;
+const logEl = document.getElementById('log');
+function log(t) { const d = document.createElement('div'); d.textContent = `[${fmtClock()}] ${t}`; logEl.prepend(d); while (logEl.childNodes.length > 200) logEl.lastChild.remove(); }
+function fmtClock() { const m = Math.floor(state.clock.minutes); return `D${state.clock.day} ${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; }
+bus.on('money:changed', (e) => log(`money ${e.delta > 0 ? '+' : ''}${e.delta} (${e.reason}) → ${e.money}`));
+bus.on('hamster:hurt', (e) => log(`hurt ${e.id.slice(-4)} -${e.amount.toFixed(1)} (${e.cause})`));
+bus.on('hamster:died', (e) => log(`DIED ${e.id.slice(-4)} (${e.cause})`));
+
+function addHamster(breed, temper) {
+  const h = makeHamster({ breed, temper });
+  state.hamsters.push(h);
+  ents.push({ h, brain: new HamsterBrain(h), x: (Math.random() - 0.5) * 4, z: (Math.random() - 0.5) * 2, heading: 0, intent: null, flight: null });
+  if (!selected) selected = ents[0];
+}
+addHamster('golden', 'playful'); addHamster('black', 'grumpy'); addHamster('panda', 'calm');
+
+function consume(item, kind, amount) {
+  if (item.type === 'treat') {
+    const i = treats.findIndex((t) => t.item === item);
+    if (i < 0) return 0;
+    const t = treats.splice(i, 1)[0];
+    const eater = ents.find((e) => e.intent?.use?.item === item);
+    if (eater) { const r = sim.eatTreat(eater.h, item.treatId); log(`${eater.h.name} ate floor treat (+${r.money})`); }
+    return amount;
+  }
+  if (kind === 'eat') { const take = Math.min(state.cage.bowl.fill, amount); state.cage.bowl.fill -= take; return take; }
+  if (kind === 'drink') { const take = Math.min(state.cage.water, amount); state.cage.water -= take; return take; }
+  return 0;
+}
+
+function step(dt) {
+  for (const ev of sim.tickWorld(dt)) log(`sim: ${ev.type} ${ev.hamster?.name ?? ''}`);
+  const allUses = [...uses, ...treats];
+  for (const e of ents) {
+    if (e.flight) {            // fake throw arc
+      e.flight.t += dt;
+      if (e.flight.t >= 0.6) { const sp = e.flight.speed; e.flight = null; e.brain.onEvent('landed', sp); log(`${e.h.name} landed at ${sp}`); }
+      else { e.x += e.flight.vx * dt; e.z += e.flight.vz * dt; }
+    }
+    const env = {
+      pos: { x: e.x, z: e.z }, heading: e.heading, region, uses: allUses, hour: state.clock.minutes / 60, consume,
+      others: ents.filter((o) => o !== e).map((o) => ({ id: o.h.id, x: o.x, z: o.z, owner: o.h.owner, mood: sim.moodOf(o.h), state: o.flight ? 'air' : o.h.alive ? 'ground' : 'dead' })),
+    };
+    const it = e.brain.update(dt, env);
+    if (e.intent?.action !== it.action) log(`${e.h.name}: ${it.action} (${it.anim})${it.use ? ' @' + it.use.kind : ''}`);
+    e.intent = it;
+    for (const ev of it.events) {
+      if (ev.type === 'money') { addMoney(ev.amount, 'fun'); }
+      if (ev.type === 'fx' && ev.name !== 'zzz') log(`${e.h.name} fx:${ev.name}`);
+    }
+    if (e.flight) continue;
+    if (it.action === 'use' && it.use) { e.x = it.use.x; e.z = it.use.z; }
+    else if (it.target && it.speed > 0) {
+      const dx = it.target.x - e.x, dz = it.target.z - e.z, d = Math.hypot(dx, dz);
+      const s = Math.min(d, it.speed * dt);
+      if (d > 1e-6) { e.x += dx / d * s; e.z += dz / d * s; e.heading = Math.atan2(dx, dz); }
+    }
+    e.x = Math.max(region.minX, Math.min(region.maxX, e.x));
+    e.z = Math.max(region.minZ, Math.min(region.maxZ, e.z));
+  }
+}
+
+const COLORS = { eat: '#3a6fd8', drink: '#7fc8ff', sleep: '#8a5a3c', hide: '#b07a50', run: '#3cb371', play: '#e08a1e', chew: '#a0784a' };
+function draw() {
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  const [x0, y0] = toPx(region.minX, region.minZ), [x1, y1] = toPx(region.maxX, region.maxZ);
+  ctx.fillStyle = `rgba(120,90,40,${state.cage.dirt * 0.5})`; ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+  ctx.strokeStyle = '#555'; ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+  ctx.fillStyle = '#555'; ctx.fillText('front (camera) ↓', (x0 + x1) / 2 - 40, y1 + 14);
+  for (const u of uses) {
+    const [px, py] = toPx(u.x, u.z);
+    ctx.fillStyle = COLORS[u.kind] || '#999'; ctx.fillRect(px - 9, py - 9, 18, 18);
+    ctx.fillStyle = '#000'; ctx.fillText(u.kind + (u.occupiedBy ? '*' : ''), px - 12, py - 12);
+  }
+  for (const t of treats) { const [px, py] = toPx(t.x, t.z); ctx.fillStyle = '#ff6fb0'; ctx.beginPath(); ctx.arc(px, py, 5, 0, 7); ctx.fill(); }
+  ctx.fillStyle = '#000';
+  ctx.fillText(`bowl ${state.cage.bowl.fill.toFixed(2)}  water ${state.cage.water.toFixed(2)}  dirt ${state.cage.dirt.toFixed(2)}  money ${state.money}`, 8, 14);
+  for (const e of ents) {
+    const [px, py] = toPx(e.x, e.z);
+    const it = e.intent || {};
+    ctx.fillStyle = !e.h.alive ? '#444' : it.action === 'zap' ? '#ff0' : it.action === 'sleep' ? '#99a' : it.action === 'fight' ? '#e33' : '#f0b060';
+    ctx.beginPath(); ctx.arc(px, py, 14 * e.h.size, 0, 7); ctx.fill();
+    ctx.strokeStyle = e === selected ? '#0a0' : '#333'; ctx.lineWidth = e === selected ? 3 : 1; ctx.stroke(); ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px + Math.sin(e.heading) * 16, py + Math.cos(e.heading) * 16); ctx.stroke();
+    if (it.target && it.speed > 0) { const [tx, ty] = toPx(it.target.x, it.target.z); ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(tx, ty); ctx.stroke(); ctx.setLineDash([]); }
+    ctx.fillStyle = '#000';
+    ctx.fillText(`${e.h.name} [${it.action}/${it.anim}] ${it.expression}`, px - 40, py - 18);
+    // hp bar
+    ctx.fillStyle = '#300'; ctx.fillRect(px - 15, py + 17, 30, 4); ctx.fillStyle = '#e33'; ctx.fillRect(px - 15, py + 17, 30 * e.h.hp / 100, 4);
+  }
+  document.getElementById('clock').textContent = fmtClock();
+  if (selected) {
+    const h = selected.h, f = (v) => v.toFixed(0).padStart(3);
+    document.getElementById('info').textContent =
+      `${h.name} (${h.breed}, ${h.traits.temper}, ${h.sex}) mood=${sim.moodOf(h)} ${h.alive ? '' : 'DEAD ' + h.deathCause}\n` +
+      `hp ${f(h.hp)}  hunger ${f(h.hunger)}  thirst ${f(h.thirst)}\nhappy ${f(h.happiness)}  energy ${f(h.energy)}  trust ${f(h.trust)}\n` +
+      `annoy ${f(h.annoy)}  fear ${f(h.fear)}  satiety ${f(h.petSatiety)}  asleep ${h.asleep}\n` +
+      `mode ${selected.brain.mode}  goal ${selected.brain.goal?.kind ?? '-'}  partner ${selected.brain.partner?.slice(-4) ?? '-'}\n` +
+      `intent ${JSON.stringify({ ...selected.intent, events: undefined, use: selected.intent?.use?.kind })}`;
+  }
+}
+
+let last = performance.now();
+function frame(t) {
+  const realDt = Math.min(0.1, (t - last) / 1000); last = t;
+  const n = speed;
+  for (let i = 0; i < n; i++) step(realDt);
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+cv.addEventListener('click', (ev) => {
+  const r = cv.getBoundingClientRect();
+  const [x, z] = fromPx(ev.clientX - r.left, ev.clientY - r.top);
+  if (document.getElementById('treatMode').checked) {
+    const ids = ['yogurt_drop', 'sunflower_seed', 'mealworm', 'carrot_stick'];
+    treats.push({ kind: 'eat', x, y: 0.3, z, facing: 0, item: { type: 'treat', treatId: ids[Math.floor(Math.random() * 4)] }, occupiedBy: null });
+    return;
+  }
+  let best = null, bd = 0.5;
+  for (const e of ents) { const d = Math.hypot(e.x - x, e.z - z); if (d < bd) { bd = d; best = e; } }
+  if (best) selected = best;
+});
+document.querySelectorAll('[data-speed]').forEach((b) => b.onclick = () => speed = +b.dataset.speed);
+const breeds = ['golden', 'black', 'panda', 'white', 'cream', 'dwarf_grey', 'roborovski', 'teddy'];
+document.getElementById('add').onclick = () => addHamster(breeds[Math.floor(Math.random() * 8)]);
+document.getElementById('bowl').onclick = () => { state.cage.bowl.fill = 1; };
+document.getElementById('water').onclick = () => { state.cage.water = 1; };
+document.getElementById('clean').onclick = () => log(sim.cleanCage().msg);
+document.getElementById('night').onclick = () => { state.clock.minutes = (state.clock.minutes + 360) % 1440; };
+const sel = (fn) => () => selected && fn(selected);
+document.getElementById('poke').onclick = sel((e) => e.brain.onEvent('poked'));
+document.getElementById('petg').onclick = sel((e) => { const r = sim.petStroke(e.h, 0.8); e.brain.onEvent('petted', { quality: 0.8, result: r }); log(`pet good → ${JSON.stringify(r)}`); });
+document.getElementById('petb').onclick = sel((e) => { const r = sim.petStroke(e.h, -0.8); e.brain.onEvent('petted', { quality: -0.8, result: r }); log(`pet bad → ${JSON.stringify(r)}`); });
+document.getElementById('pick').onclick = sel((e) => { e.brain.onEvent('picked'); setTimeout(() => e.brain.onEvent('dropped'), 1200); });
+document.getElementById('throw').onclick = sel((e) => {
+  e.brain.onEvent('picked'); e.brain.onEvent('thrown', 25);
+  const a = Math.random() * 7; e.flight = { t: 0, speed: 25, vx: Math.cos(a) * 3, vz: Math.sin(a) * 3 };
+});
+document.getElementById('hit').onclick = sel((e) => { sim.applyDamage(e.h, 2, 'treat'); e.brain.onEvent('hurt', { cause: 'treat' }); });
+document.getElementById('starve').onclick = sel((e) => { e.h.hunger = 20; e.h.thirst = 20; });
+document.getElementById('tire').onclick = sel((e) => { e.h.energy = 10; });
+</script>
+</body>
+</html>

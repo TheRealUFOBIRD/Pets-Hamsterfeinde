@@ -1,0 +1,234 @@
+// Hamster cage: red plastic tray, pale-blue vertical bars, red top frame, open top.
+//
+// createCage({ tier, floor, bars }) -> Cage (see docs/ARCHITECTURE.md)
+//   floor ids: 'bedding' (grey/white shavings, default), 'bedding_orange', 'grass', 'wood', 'cotton';
+//              unknown ids fall back to 'bedding'.
+//   bars: 'metal' (pale blue, default), 'wood', 'white', 'gold', 'blue'; unknown -> 'metal'.
+// Extras: cage.walls (4 wall groups), cage.floorId, item.cageX / cageZ / cageRot set by addItem.
+//   addItem returns { x, z, rot } actually used (water_bottle is snapped to the nearest wall).
+import * as THREE from 'three';
+import { tex } from './textures.js';
+import { lambert, transformBox, rotY, disposeTree } from './common.js';
+
+export const CAGE_SIZES = [
+  { w: 8, d: 5, h: 5 },
+  { w: 10, d: 6, h: 5.5 },
+  { w: 12, d: 7, h: 6 },
+  { w: 15, d: 8, h: 6.5 },
+];
+export const FLOOR_IDS = ['bedding', 'bedding_orange', 'grass', 'wood', 'cotton'];
+const FLOOR_BITS = {
+  bedding: ['#ffffff', '#f2f0ec', '#a8a49e', '#7c7872', '#e4e1dc'],
+  bedding_orange: ['#fbe6c0', '#e8bc7c', '#d49c58', '#fff2da', '#b87c3c'],
+  grass: ['#d6e858', '#a8c82a', '#eef27a', '#8aac22', '#c2dc3a'],
+  wood: ['#d8ad72', '#b8864a', '#c99a5d'],
+  cotton: ['#ffffff', '#f4eef6', '#e8f0fa'],
+};
+const BAR_COLORS = { metal: '#c4dcf0', blue: '#9cc8f0', white: '#f4f4f4', wood: '#c8783a', gold: '#e8c04a' };
+const TRAY_H = 0.7, FLOOR_Y = 0.3;
+
+class Cage {
+  constructor({ tier = 0, floor = 'bedding', bars = 'metal' } = {}) {
+    tier = Math.max(0, Math.min(3, tier | 0));
+    this.tier = tier;
+    this.size = { ...CAGE_SIZES[tier] };
+    const { w, d, h } = this.size;
+    this.object3D = new THREE.Group();
+    this.object3D.name = 'cage';
+    this.items = [];
+    this.dirt = 0;
+
+    // --- tray (slanted square frustum)
+    const red = lambert({ color: '#d8282e', side: 'double' });
+    const redDark = lambert({ color: '#a81a20' });
+    const trayGeo = new THREE.CylinderGeometry(Math.SQRT1_2, Math.SQRT1_2 * 0.94, TRAY_H, 4, 1, true);
+    trayGeo.rotateY(PI4);
+    const tray = new THREE.Mesh(trayGeo, red);
+    tray.scale.set(w + 0.2, 1, d + 0.2);
+    tray.position.y = TRAY_H / 2;
+    this.object3D.add(tray);
+    const bottom = new THREE.Mesh(new THREE.BoxGeometry(w + 0.05, 0.1, d + 0.05), redDark);
+    bottom.position.y = 0.05;
+    this.object3D.add(bottom);
+    // rim
+    const rimMat = lambert({ color: '#c01e24' });
+    for (const sd of [-1, 1]) {
+      const a = new THREE.Mesh(new THREE.BoxGeometry(w + 0.4, 0.1, 0.18), rimMat); a.position.set(0, TRAY_H, sd * (d / 2 + 0.1)); this.object3D.add(a);
+      const b = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.1, d + 0.4), rimMat); b.position.set(sd * (w / 2 + 0.1), TRAY_H, 0); this.object3D.add(b);
+    }
+
+    // --- floor
+    this.floorMat = new THREE.MeshLambertMaterial();
+    const fl = new THREE.Mesh(new THREE.PlaneGeometry(w + 0.05, d + 0.05), this.floorMat);
+    fl.rotation.x = -Math.PI / 2; fl.position.y = FLOOR_Y;
+    this.object3D.add(fl);
+    this.floorMesh = fl;
+    const nBits = Math.round(w * d * 2.2);
+    this.bits = new THREE.InstancedMesh(new THREE.BoxGeometry(0.16, 0.035, 0.07), new THREE.MeshLambertMaterial(), nBits);
+    const mt = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
+    let s = 99; const r = () => ((s = (s * 16807) % 2147483647) / 2147483647);
+    for (let i = 0; i < nBits; i++) {
+      e.set((r() - 0.5) * 0.5, r() * Math.PI, (r() - 0.5) * 0.5); q.setFromEuler(e);
+      const sc = 0.7 + r() * 0.8;
+      mt.compose(new THREE.Vector3((r() - 0.5) * (w - 0.3), FLOOR_Y + 0.02, (r() - 0.5) * (d - 0.3)), q, new THREE.Vector3(sc, 1, sc));
+      this.bits.setMatrixAt(i, mt);
+    }
+    this.object3D.add(this.bits);
+
+    // --- dirt (poop pellets)
+    const nDirt = Math.round(w * d * 1.2);
+    this.poop = new THREE.InstancedMesh(new THREE.CapsuleGeometry(0.035, 0.07, 2, 5), lambert({ color: '#4a3020' }), nDirt);
+    for (let i = 0; i < nDirt; i++) {
+      e.set(Math.PI / 2, r() * Math.PI, 0); q.setFromEuler(e);
+      mt.compose(new THREE.Vector3((r() - 0.5) * (w - 0.5), FLOOR_Y + 0.035, (r() - 0.5) * (d - 0.5)), q, new THREE.Vector3(1, 1, 1));
+      this.poop.setMatrixAt(i, mt);
+    }
+    this.poop.count = 0;
+    this.object3D.add(this.poop);
+
+    // --- bars (4 wall groups, one instanced mesh each)
+    const barMat = lambert({ color: BAR_COLORS[bars] || BAR_COLORS.metal });
+    const frameMat = lambert({ color: '#d8282e' });
+    const barH = h - TRAY_H;
+    const barGeo = new THREE.CylinderGeometry(0.035, 0.035, barH, 5);
+    const SP = 0.42;
+    const mkWall = (len, pos, rotYv, normal) => {
+      const g = new THREE.Group();
+      g.position.copy(pos); g.rotation.y = rotYv;
+      const n = Math.max(2, Math.round(len / SP));
+      const im = new THREE.InstancedMesh(barGeo, barMat, n + 1);
+      for (let i = 0; i <= n; i++) { mt.makeTranslation(-len / 2 + (i / n) * len, TRAY_H + barH / 2, 0); im.setMatrixAt(i, mt); }
+      g.add(im);
+      const top = new THREE.Mesh(new THREE.BoxGeometry(len + 0.16, 0.14, 0.14), frameMat); top.position.y = h; g.add(top);
+      const mid = new THREE.Mesh(new THREE.BoxGeometry(len, 0.06, 0.06), barMat); mid.position.y = TRAY_H + 0.08; g.add(mid);
+      g.userData.normal = normal;
+      this.object3D.add(g);
+      return g;
+    };
+    this.walls = [
+      mkWall(w, new THREE.Vector3(0, 0, -d / 2), 0, new THREE.Vector3(0, 0, -1)),
+      mkWall(w, new THREE.Vector3(0, 0, d / 2), 0, new THREE.Vector3(0, 0, 1)),
+      mkWall(d, new THREE.Vector3(-w / 2, 0, 0), Math.PI / 2, new THREE.Vector3(-1, 0, 0)),
+      mkWall(d, new THREE.Vector3(w / 2, 0, 0), Math.PI / 2, new THREE.Vector3(1, 0, 0)),
+    ];
+    // corner posts
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      const p = new THREE.Mesh(new THREE.BoxGeometry(0.14, h - TRAY_H, 0.14), frameMat);
+      p.position.set(sx * w / 2, TRAY_H + (h - TRAY_H) / 2, sz * d / 2);
+      p.userData.corner = [sx, sz];
+      this.object3D.add(p);
+      (this.posts ||= []).push(p);
+    }
+    this.setFloor(floor);
+  }
+
+  setFloor(type) {
+    const id = FLOOR_BITS[type] ? type : 'bedding';
+    this.floorId = id;
+    const { w, d } = this.size;
+    this.floorMat.map = tex(id, { repeat: [w / 3, d / 3] });
+    this.floorMat.needsUpdate = true;
+    const cols = FLOOR_BITS[id];
+    const c = new THREE.Color();
+    for (let i = 0; i < this.bits.count; i++) { c.set(cols[(i * 7 + 3) % cols.length]); this.bits.setColorAt(i, c); }
+    this.bits.instanceColor.needsUpdate = true;
+    this.bits.visible = id !== 'wood';
+    this.setDirt(this.dirt);
+  }
+
+  setDirt(v) {
+    this.dirt = Math.max(0, Math.min(1, +v || 0));
+    this.poop.count = Math.round(this.dirt * this.poop.instanceMatrix.count);
+    this.floorMat.color.set('#ffffff').lerp(new THREE.Color('#bfae86'), this.dirt * 0.55);
+  }
+
+  addItem(item, x = 0, z = 0, rot = 0) {
+    const { w, d } = this.size;
+    if (item.wallMount) {
+      const off = 0.1 - (item.wallOffset ?? -0.35);
+      const dists = [z + d / 2, d / 2 - z, x + w / 2, w / 2 - x];
+      const k = dists.indexOf(Math.min(...dists));
+      const lim = (v, m) => Math.max(-m, Math.min(m, v));
+      if (k === 0) { z = -d / 2 + off; rot = 0; x = lim(x, w / 2 - 0.6); }
+      if (k === 1) { z = d / 2 - off; rot = Math.PI; x = lim(x, w / 2 - 0.6); }
+      if (k === 2) { x = -w / 2 + off; rot = Math.PI / 2; z = lim(z, d / 2 - 0.6); }
+      if (k === 3) { x = w / 2 - off; rot = -Math.PI / 2; z = lim(z, d / 2 - 0.6); }
+    }
+    item.object3D.position.set(x, FLOOR_Y, z);
+    item.object3D.rotation.y = rot;
+    item.cageX = x; item.cageZ = z; item.cageRot = rot;
+    if (!this.items.includes(item)) this.items.push(item);
+    this.object3D.add(item.object3D);
+    return { x, z, rot };
+  }
+
+  removeItem(item) {
+    const i = this.items.indexOf(item);
+    if (i >= 0) this.items.splice(i, 1);
+    this.object3D.remove(item.object3D);
+  }
+
+  getItems() { return this.items.slice(); }
+
+  setCameraPos(v) {
+    const o = this.object3D.position;
+    const dx = v.x - o.x, dz = v.z - o.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const { w, d } = this.size;
+    for (const wall of this.walls) {
+      const n = wall.userData.normal;
+      const outside = n.x ? Math.abs(dx) > w / 2 && Math.sign(dx) === n.x : Math.abs(dz) > d / 2 && Math.sign(dz) === n.z;
+      wall.visible = !(outside && (dx * n.x + dz * n.z) / len > 0.3);
+    }
+    for (const p of this.posts) {
+      const [sx, sz] = p.userData.corner;
+      const wx = this.walls[sx < 0 ? 2 : 3].visible, wz = this.walls[sz < 0 ? 0 : 1].visible;
+      p.visible = wx && wz;
+    }
+  }
+
+  getBounds() {
+    const o = this.object3D.position, { w, d, h } = this.size, m = 0.2;
+    return { minX: o.x - w / 2 + m, maxX: o.x + w / 2 - m, minZ: o.z - d / 2 + m, maxZ: o.z + d / 2 - m, floorY: o.y + FLOOR_Y, topY: o.y + h };
+  }
+
+  getColliders() {
+    const o = this.object3D.position, { w, d, h } = this.size, t = 0.1;
+    const out = [
+      { min: [o.x - w / 2 - t, o.y - 0.1, o.z - d / 2 - t], max: [o.x + w / 2 + t, o.y + FLOOR_Y, o.z + d / 2 + t], tag: 'cageFloor' },
+      { min: [o.x - w / 2 - t, o.y, o.z - d / 2 - t], max: [o.x + w / 2 + t, o.y + h, o.z - d / 2 + t], tag: 'cageWall' },
+      { min: [o.x - w / 2 - t, o.y, o.z + d / 2 - t], max: [o.x + w / 2 + t, o.y + h, o.z + d / 2 + t], tag: 'cageWall' },
+      { min: [o.x - w / 2 - t, o.y, o.z - d / 2 - t], max: [o.x - w / 2 + t, o.y + h, o.z + d / 2 + t], tag: 'cageWall' },
+      { min: [o.x + w / 2 - t, o.y, o.z - d / 2 - t], max: [o.x + w / 2 + t, o.y + h, o.z + d / 2 + t], tag: 'cageWall' },
+    ];
+    for (const it of this.items) {
+      for (const b of it.colliderBoxes || []) {
+        const wb = transformBox(b, it.cageRot || 0, o.x + it.cageX, o.y + FLOOR_Y, o.z + it.cageZ);
+        out.push({ ...wb, tag: 'item', item: it });
+      }
+    }
+    return out;
+  }
+
+  getUsePoints() {
+    const o = this.object3D.position, out = [];
+    for (const it of this.items) {
+      for (const u of it.uses || []) {
+        const [rx, rz] = rotY(u.x, u.z, it.cageRot || 0);
+        out.push({ kind: u.kind, x: o.x + it.cageX + rx, y: o.y + FLOOR_Y + u.y, z: o.z + it.cageZ + rz, facing: u.facing + (it.cageRot || 0), item: it });
+      }
+    }
+    return out;
+  }
+
+  update(dt) { for (const it of this.items) it.update(dt); }
+
+  dispose() {
+    for (const it of this.items) this.object3D.remove(it.object3D);
+    disposeTree(this.object3D);
+    this.object3D.parent?.remove(this.object3D);
+  }
+}
+const PI4 = Math.PI / 4;
+
+export function createCage(opts = {}) { return new Cage(opts); }
