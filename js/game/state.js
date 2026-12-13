@@ -109,7 +109,7 @@ function defaultState() {
     money: 150,
     clock: { day: 1, minutes: 8 * 60 },
     cage: {
-      tier: 0, floor: 'bedding', bars: 'metal',
+      tier: 0, floor: 'bedding', bars: 'metal', style: 'classic', ownedStyles: ['classic'],
       items: [],
       bowl: { food: 'seeds', fill: 0.6 },
       water: 1,

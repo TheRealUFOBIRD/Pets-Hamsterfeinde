@@ -3,7 +3,7 @@
 import { bus } from '../core/events.js';
 import { state, saveGame, makeHamster, uid, absMinutes } from './state.js';
 import { addMoney, canAfford } from './economy.js';
-import { BREEDS, FOODS, DRINKS, TOOLS, TREATS, MEDICINE, ITEMS, CAGES, FLOORS, FRIENDS, TUNING as T } from './data.js';
+import { BREEDS, FOODS, DRINKS, TOOLS, TREATS, MEDICINE, ITEMS, CAGES, FLOORS, FRIENDS, TUNING as T, CAGE_STYLES } from './data.js';
 
 const clamp = (v, a = 0, b = 100) => (v < a ? a : v > b ? b : v);
 const clamp01 = (v) => clamp(v, 0, 1);
@@ -672,6 +672,17 @@ export function buy(kind, id) {
       if (tier <= state.cage.tier) return fail('You already have a cage at least this big.');
       price = c.price; apply = () => { state.cage.tier = tier; };
       okMsg = `Upgraded to the ${c.name}!`;
+      break;
+    }
+    case 'cagestyle': {
+      const st = CAGE_STYLES[id]; if (!st) return fail('Unknown cage style.');
+      const owned = (state.cage.ownedStyles ||= ['classic']).includes(id);
+      price = owned ? 0 : st.price;
+      apply = () => {
+        if (!owned) state.cage.ownedStyles.push(id);
+        state.cage.style = id; state.cage.bars = st.bars;
+      };
+      okMsg = owned ? `Switched to ${st.name}! Your cage gets its new look when you get home.` : `Bought ${st.name}! Your cage gets its new look when you get home.`;
       break;
     }
     case 'floor': {

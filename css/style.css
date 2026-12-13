@@ -133,6 +133,13 @@ canvas#game {
 .anim-bump { animation: bump 0.45s var(--spring) both; }
 /* one-shot entrance classes (added + removed by JS so hover transforms keep working) */
 .e-pop { animation: popIn 0.45s var(--spring) backwards; }
+/* things appearing INSIDE a window: rise + fade, never wider than their slot (no clipping past the frame) */
+.e-in { animation: inRise 0.38s cubic-bezier(0.2, 0.8, 0.3, 1) backwards; }
+@keyframes inRise {
+  0% { opacity: 0; transform: translateY(0.8em) scale(0.97); }
+  65% { opacity: 1; transform: translateY(-0.1em) scale(1); }
+  100% { opacity: 1; transform: none; }
+}
 .e-left { animation: slideInLeft 0.55s var(--spring) backwards; }
 .e-rise { animation: riseIn 0.55s var(--spring) backwards; }
 .e-right { animation: slideInRight 0.55s var(--spring) backwards; }
@@ -978,6 +985,7 @@ canvas#game {
   display: flex; gap: 2.4em; align-items: flex-end; pointer-events: none; font-size: 1.15em;
 }
 .build-bar.out { opacity: 0; transition: opacity 0.2s; }
+.hold-bar { bottom: 7.2em; pointer-events: auto; }
 /* floating controls: bobbing icon + outlined words (build mode, put-down, legend, hints) */
 .fctl {
   display: flex; align-items: center; gap: 0.45em;
@@ -1455,6 +1463,8 @@ html.dragging .bag-panel { opacity: 0.18; pointer-events: none; transition: opac
 .bl-title { font-size: 1.7em; font-weight: 700; color: #fff; letter-spacing: 0.02em;
   text-shadow: 0.07em 0 0 #3a2b35, -0.07em 0 0 #3a2b35, 0 0.07em 0 #3a2b35, 0 -0.07em 0 #3a2b35, 0.05em 0.05em 0 #3a2b35, -0.05em 0.05em 0 #3a2b35, 0.05em -0.05em 0 #3a2b35, -0.05em -0.05em 0 #3a2b35, 0 0.14em 0 #3a2b35; }
 .bl-title b { color: #ffb057; }
+/* trip titles name the destination: always one line, centred over the bar */
+.trip-loader .bl-title { white-space: nowrap; text-align: center; font-size: 1.35em; }
 .bl-bar {
   position: relative; width: 100%; height: 1.6em; overflow: hidden;
   background: #fff8e6; border: 0.18em solid #3a2b35; border-radius: 1em;
@@ -1475,15 +1485,17 @@ html.dragging .bag-panel { opacity: 0.18; pointer-events: none; transition: opac
 @media (prefers-reduced-motion: reduce) { .bl-hamster, .bl-fill { animation: none; } }
 
 /* title screen over the 3D cage showcase */
-.title-screen { pointer-events: none; justify-content: flex-start; padding-top: 9vh; gap: 0.5em; }
+.title-screen { pointer-events: none; justify-content: center; gap: 0.5em; }
 .title-screen > * { pointer-events: auto; }
 .title-screen::after { background: radial-gradient(ellipse at 50% 50%, transparent 55%, rgba(58, 43, 53, 0.28) 100%); }
 .title-glow {
-  position: absolute !important; z-index: 0 !important; left: 50%; top: 9vh; width: 46em; height: 20em; margin-left: -23em; margin-top: -3em;
-  background: radial-gradient(ellipse at 50% 45%, rgba(255, 246, 220, 0.75) 0%, rgba(255, 246, 220, 0.4) 40%, transparent 70%);
+  position: absolute !important; z-index: 0 !important; left: 50%; top: 50%; width: 52em; height: 24em; margin-left: -26em; margin-top: -12em;
+  /* closest-side: fully transparent before the box edge, so no visible border line */
+  background: radial-gradient(closest-side, rgba(255, 246, 220, 0.75) 0%, rgba(255, 246, 220, 0.4) 45%, rgba(255, 246, 220, 0) 100%);
   pointer-events: none !important;
 }
-.title-btns { margin-top: auto; margin-bottom: 9vh; }
+/* the logo sits in the vertical centre; the buttons stay near the bottom */
+.title-btns { position: absolute !important; left: 0; right: 0; bottom: 9vh; margin: 0; }
 .title-sub { background: rgba(255, 250, 235, 0.92); }
 .title-foot { color: #fff; opacity: 0.9; text-shadow: 0 0.1em 0 rgba(58, 43, 53, 0.6); }
 .title-settings {

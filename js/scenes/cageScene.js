@@ -21,7 +21,7 @@ import { HamsterBrain, resetBrainShared } from '../game/brain.js';
 import { state, saveGame, uid } from '../game/state.js';
 import * as sim from '../game/sim.js';
 import { addMoney } from '../game/economy.js';
-import { CAGES, FRIENDS, ITEMS, FOODS, DRINKS, TOOLS, TREATS, MEDICINE, FLOORS } from '../game/data.js';
+import { CAGES, FRIENDS, ITEMS, FOODS, DRINKS, TOOLS, TREATS, MEDICINE, FLOORS, CAGE_STYLES } from '../game/data.js';
 import { CleaningGame, cleaningBlocked } from '../world/cleaningGame.js';
 import { addOutline, renderOutlines } from '../gfx/outline.js';
 
@@ -118,7 +118,8 @@ export class CageScene {
       camera: this.camera,
       getEntities: () => this.entities.filter((e) => e.record.alive && e.object3D.visible),
       world: this.world,
-      getDragHeight: () => this.cage.getBounds().topY + 1.2,
+      // lifted half as high as before (it used to hang above the cage roof)
+      getDragHeight: () => { const b = this.cage.getBounds(); return b.floorY + (b.topY + 1.2 - b.floorY) / 2; },
       onSelect: (e) => this.selectHamster(e.record.id),
       onPickUp: (e) => this.onPickUp(e),
       onThrow: (e, speed) => this.onThrow(e, speed),
@@ -148,6 +149,7 @@ export class CageScene {
 
   exit() {
     ui.setControls?.(null);
+    ui.holdHint(false); this.holdHintOn = false;
     ui.setCageStatus?.(null);
     if (this.cleaning) this.cleaning.finish(false);
     ui.setBuildMode?.(null);
@@ -219,7 +221,8 @@ export class CageScene {
       this.cage.dispose?.();
     }
     this.itemByUid.clear();
-    this.cage = createCage({ tier: cs.tier, floor: cs.floor, bars: cs.bars });
+    const style = CAGE_STYLES[cs.style] || CAGE_STYLES.classic;
+    this.cage = createCage({ tier: cs.tier, floor: cs.floor, bars: cs.style ? style.bars : cs.bars, tray: style.tray });
     this.cage.object3D.position.copy(this.room.cageAnchor);
     this.scene.add(this.cage.object3D);
     this.cage.object3D.updateMatrixWorld(true);
@@ -433,6 +436,7 @@ export class CageScene {
     ui.hideHamsterPanel();
     for (const x of this.entities) x.model.setHighlight(false);
     this.pettingId = rec.id;
+    ui.holdHint(false); this.holdHintOn = false;
     e.object3D.visible = false;
     ui.setToolbar([], () => {});
     ui.setInventory(null);
@@ -774,7 +778,7 @@ export class CageScene {
     const key = JSON.stringify(slots.map((x) => [x.id, x.count]));
     if (key === this.invKey) return;
     this.invKey = key;
-    ui.setInventory(slots, (slot, ev) => this.startCarry(slot, ev));
+    ui.setInventory(slots, (slot, ev, o) => this.startCarry(slot, ev, o));
   }
 
   toP(e) {
@@ -783,16 +787,17 @@ export class CageScene {
     return { x, y, ndcX: (x / r.width) * 2 - 1, ndcY: -(y / r.height) * 2 + 1, id: e.pointerId, time: performance.now() / 1000, button: 0 };
   }
 
-  startCarry(slot, ev) {
+  startCarry(slot, ev, { click = false } = {}) {
     if (this.carry || slot.count === 0 || ui.isModalOpen?.()) return;
     ev.preventDefault?.();
     if (slot.kind === 'item') return this.placeFromStorage(slot.type);
     if (slot.kind === 'brush') return this.startCleaning();
+    if (click) return;   // a quick click on something you drag just shows its info; the bag stays open
     if (this.build?.mode === 'placing') this.cancelPlacing();
     ui.toggleInventory?.(false);
     sfx('ui_click');
     const carry = new Carry({ camera: this.camera, getDragHeight: () => this.cage.getBounds().topY + 1.2 });
-    carry.object3D.add(this.carryMesh(slot));
+    // no 3D stand-in while dragging: the pointer shows the item's icon (dragGhost); a mesh here flashed for a frame
     carry.object3D.visible = false;
     this.scene.add(carry.object3D);
     this.carry = carry;
@@ -1360,6 +1365,11 @@ export class CageScene {
     return this.hand.cursor() || (this.hoverItem ? 'menu' : 'arrow');
   }
 
+  /** A second button pressed while the first is still down (right click while lifting). */
+  chordDown(p) {
+    if (p.button === 2 && this.hand.held) this.hand.petHeld();
+  }
+
   pointerDown(p) {
     this.downP = { ...p };
     ui.closeContextMenu?.();
@@ -1591,6 +1601,12 @@ export class CageScene {
 
   update(dt) {
     this.angerTalkCooldown -= dt;
+    // "right click: Pet Hamster" while one is lifted
+    const holding = !!this.hand?.held && !this.pettingId;
+    if (holding !== this.holdHintOn) {
+      this.holdHintOn = holding;
+      ui.holdHint(holding, () => this.hand.petHeld());
+    }
     const hour = state.clock.minutes / 60;
     this.room.setTimeOfDay?.(hour);
     this.room.update?.(dt);

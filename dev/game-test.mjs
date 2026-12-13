@@ -31,7 +31,8 @@ const st = () => S.state;
 section('data');
 ok(Object.keys(data.BREEDS).length === 8, '8 breeds');
 ok(Object.keys(data.ITEMS).length === 17, '17 item types');
-ok(data.CAGES.length === 4 && data.CAGES[0].price === 0, '4 cage tiers, tier0 free');
+ok(data.CAGES.length === 6 && data.CAGES[0].price === 0, '6 cage tiers, tier0 free');
+ok(data.CAGE_STYLES.classic.price === 0 && Object.keys(data.CAGE_STYLES).length >= 6, 'cage styles, classic free');
 ok(Object.keys(data.FRIENDS).length === 3, '3 friends');
 ok(data.HAMSTER_NAMES.length >= 60, `${data.HAMSTER_NAMES.length} names`);
 for (const [id, b] of Object.entries(data.BREEDS)) ok(b.price >= 40 && b.price <= 150, `breed ${id} price ${b.price}`);
@@ -156,7 +157,16 @@ ok(sim.useFloor('grass').ok && st().cage.floor === 'grass' && st().inventory.flo
 ok(!sim.useFloor('grass').ok, 'no bag left to spread');
 ok(sim.placeItem('wheel', 0, 0, 0).ok && st().cage.items.length === 4 && st().inventory.items.wheel === 0, 'place wheel');
 const tabs = eco.getShopTabs();
-ok(tabs.length === 5 && tabs.every((t) => t.items.length), 'shop tabs');
+ok(tabs.length === 6 && tabs.every((t) => t.items.length), 'shop tabs');
+{
+  const m0 = st().money; st().money = 1000;
+  const b1 = sim.buy('cagestyle', 'ocean');
+  ok(b1.ok && st().cage.style === 'ocean' && st().cage.bars === 'white' && st().money === 1000 - data.CAGE_STYLES.ocean.price, 'buy cage style');
+  const b2 = sim.buy('cagestyle', 'classic');
+  const b3 = sim.buy('cagestyle', 'ocean');
+  ok(b2.ok && b3.ok && st().money === 1000 - data.CAGE_STYLES.ocean.price && st().cage.style === 'ocean', 'owned styles switch for free');
+  st().money = m0; st().cage.style = 'classic'; st().cage.bars = 'metal';
+}
 st().cage.bowl.fill = 0.05; st().hamsters[0].hunger = 20;
 const fb = sim.feedBowl('premium');
 ok(fb.ok && st().cage.bowl.fill === 1 && st().cage.bowl.food === 'premium' && fb.money >= 1, `feedBowl (+${fb.money})`);

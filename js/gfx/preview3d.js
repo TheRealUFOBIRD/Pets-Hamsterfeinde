@@ -7,6 +7,7 @@ import { createHamsterModel } from './hamster.js';
 import { createItem, ITEM_TYPES } from './items.js';
 import { makeTreatModel, TREAT_MODEL_IDS } from './treats.js';
 import { createCage } from './cage.js';
+import { CAGE_STYLES } from '../game/data.js';
 import { iconPixels } from '../ui/icons.js';
 import { styleRenderer } from './look.js';
 
@@ -73,6 +74,7 @@ function buildModel(it) {
     if (it.kind === 'item' && ITEM_TYPES.includes(it.id)) return createItem(it.id);
     if (it.kind === 'cage') return createCage({ tier: Number(it.id) });
     if (it.kind === 'floor') return createCage({ tier: 0, floor: it.id });
+    if (it.kind === 'cagestyle' && CAGE_STYLES[it.id]) return createCage({ tier: 0, bars: CAGE_STYLES[it.id].bars, tray: CAGE_STYLES[it.id].tray });
     if (it.kind === 'treat' && TREAT_MODEL_IDS.includes(it.id)) return { object3D: makeTreatModel(it.id) };
   } catch (e) { console.warn('[preview3d] model failed, using icon', e); }
   return voxelModel(it.icon || it.id);

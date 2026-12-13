@@ -1,6 +1,7 @@
 // Hamster cage: red plastic tray, pale-blue vertical bars, red top frame, open top.
 //
-// createCage({ tier, floor, bars }) -> Cage (see docs/ARCHITECTURE.md)
+// createCage({ tier, floor, bars, tray }) -> Cage (see docs/ARCHITECTURE.md)
+//   tray: colour of the tray, rim and top frame (default classic red; see CAGE_STYLES in data.js).
 //   floor ids: 'bedding' (grey/white shavings, default), 'bedding_orange', 'grass', 'wood', 'cotton';
 //              unknown ids fall back to 'bedding'.
 //   bars: 'metal' (pale blue, default), 'wood', 'white', 'gold', 'blue'; unknown -> 'metal'.
@@ -16,7 +17,10 @@ export const CAGE_SIZES = [
   { w: 10, d: 6, h: 5.5 },
   { w: 12, d: 7, h: 6 },
   { w: 15, d: 8, h: 6.5 },
+  { w: 16.4, d: 8.6, h: 6.5 },
+  { w: 17.2, d: 9.2, h: 6.5 },
 ];
+const MODEL_TIERS = 4;   // cage/cage_t0..3 exist; bigger tiers use the biggest model, scaled to size
 export const FLOOR_IDS = ['bedding', 'bedding_orange', 'grass', 'wood', 'cotton'];
 const FLOOR_BITS = {
   bedding: ['#ffffff', '#f2f0ec', '#a8a49e', '#7c7872', '#e4e1dc'],
@@ -32,12 +36,51 @@ const WALL_NORMALS = [[0, -1], [0, 1], [-1, 0], [1, 0]];
 
 /** Load the Blockbench cage models (cage/cage_t0..3, see docs/MODELS.md); missing ones fall back. */
 export async function preloadCageModels() {
-  await preloadModels(CAGE_SIZES.map((_, i) => 'cage/cage_t' + i));
+  await preloadModels(Array.from({ length: MODEL_TIERS }, (_, i) => 'cage/cage_t' + i));
+}
+
+const DEFAULT_TRAY = '#d8282e';
+const sameColor = (a, b) => new THREE.Color(a).equals(new THREE.Color(b));
+
+/** Copy of a (red) texture repainted in another colour, keeping its light/dark detail. Cached. */
+const recolorCache = new Map();
+function recolorTexture(src, color) {
+  const key = src.uuid + color;
+  if (recolorCache.has(key)) return recolorCache.get(key);
+  const img = src.image;
+  if (!img?.width) return src;
+  const cv = document.createElement('canvas');
+  cv.width = img.width; cv.height = img.height;
+  const cx = cv.getContext('2d', { willReadFrequently: true });
+  cx.drawImage(img, 0, 0);
+  const data = cx.getImageData(0, 0, cv.width, cv.height), px = data.data;
+  // reference brightness = the texture's average (its main colour)
+  const lum = (i) => 0.3 * px[i] + 0.59 * px[i + 1] + 0.11 * px[i + 2];
+  let sum = 0, n = 0;
+  for (let i = 0; i < px.length; i += 4) if (px[i + 3] > 8) { sum += lum(i); n++; }
+  const ref = Math.max(1, sum / Math.max(1, n));
+  const t = new THREE.Color(color);
+  const tr = t.r * 255, tg = t.g * 255, tb = t.b * 255;
+  for (let i = 0; i < px.length; i += 4) {
+    const k = lum(i) / ref;
+    // brighter-than-average detail drifts toward white, darker toward black
+    const hi = Math.max(0, k - 1) * 0.6;
+    px[i] = Math.min(255, tr * Math.min(k, 1) + (255 - tr) * hi + tr * Math.max(0, k - 1) * 0.4);
+    px[i + 1] = Math.min(255, tg * Math.min(k, 1) + (255 - tg) * hi + tg * Math.max(0, k - 1) * 0.4);
+    px[i + 2] = Math.min(255, tb * Math.min(k, 1) + (255 - tb) * hi + tb * Math.max(0, k - 1) * 0.4);
+  }
+  cx.putImageData(data, 0, 0);
+  const out = src.clone();
+  out.source = new THREE.Source(cv);   // own image: clone() shares the original's source
+  out.needsUpdate = true;
+  recolorCache.set(key, out);
+  return out;
 }
 
 class Cage {
-  constructor({ tier = 0, floor = 'bedding', bars = 'metal' } = {}) {
-    tier = Math.max(0, Math.min(3, tier | 0));
+  constructor({ tier = 0, floor = 'bedding', bars = 'metal', tray = null } = {}) {
+    tier = Math.max(0, Math.min(CAGE_SIZES.length - 1, tier | 0));
+    this.tray = tray;
     this.tier = tier;
     this.size = { ...CAGE_SIZES[tier] };
     const { w, d, h } = this.size;
@@ -47,8 +90,15 @@ class Cage {
     this.dirt = 0;
 
     // Blockbench model (tray, rim, bars, frame) if there is one, else the procedural cage
-    const model = getModel('cage/cage_t' + tier);
-    if (model) this.useModel(model, bars);
+    let mTier = Math.min(tier, MODEL_TIERS - 1), model = getModel('cage/cage_t' + mTier);
+    while (!model && mTier > 0 && tier >= MODEL_TIERS) model = getModel('cage/cage_t' + --mTier);
+    if (model) {
+      if (mTier !== tier) {   // stretch a smaller model to this size (bars just get a little wider apart)
+        const s0 = CAGE_SIZES[mTier];
+        model.scale.set(w / s0.w, h / s0.h, d / s0.d);
+      }
+      this.useModel(model, bars);
+    }
     else this.buildProcedural(bars);
 
     // --- floor
@@ -86,8 +136,9 @@ class Cage {
     const { w, d, h } = this.size;
     const mt = new THREE.Matrix4();
     // --- tray (slanted square frustum)
-    const red = lambert({ color: '#d8282e', side: 'double' });
-    const redDark = lambert({ color: '#a81a20' });
+    const trayCol = new THREE.Color(this.tray || DEFAULT_TRAY);
+    const red = lambert({ color: '#' + trayCol.getHexString(), side: 'double' });
+    const redDark = lambert({ color: '#' + trayCol.clone().multiplyScalar(0.75).getHexString() });
     const trayGeo = new THREE.CylinderGeometry(Math.SQRT1_2, Math.SQRT1_2 * 0.94, TRAY_H, 4, 1, true);
     trayGeo.rotateY(PI4);
     const tray = new THREE.Mesh(trayGeo, red);
@@ -98,7 +149,7 @@ class Cage {
     bottom.position.y = 0.05;
     this.object3D.add(bottom);
     // rim
-    const rimMat = lambert({ color: '#c01e24' });
+    const rimMat = lambert({ color: '#' + trayCol.clone().multiplyScalar(0.88).getHexString() });
     for (const sd of [-1, 1]) {
       const a = new THREE.Mesh(new THREE.BoxGeometry(w + 0.4, 0.1, 0.18), rimMat); a.position.set(0, TRAY_H, sd * (d / 2 + 0.1)); this.object3D.add(a);
       const b = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.1, d + 0.4), rimMat); b.position.set(sd * (w / 2 + 0.1), TRAY_H, 0); this.object3D.add(b);
@@ -166,6 +217,22 @@ class Cage {
     model.traverse((o) => {
       if (o.isMesh && /bar/i.test(o.name)) o.material = Array.isArray(o.material) ? o.material.map(conv) : conv(o.material);
     });
+    // style colour for the plastic parts (tray, rim, top frame, posts, clips): recoloured copy of their texture
+    if (this.tray && !sameColor(this.tray, DEFAULT_TRAY)) {
+      const trayClones = new Map();
+      const conv2 = (m) => {
+        if (!trayClones.has(m)) {
+          const c = m.clone();
+          if (c.map) c.map = recolorTexture(c.map, this.tray); else c.color.set(this.tray);
+          c.userData = { ...m.userData, shared: false };
+          trayClones.set(m, c);
+        }
+        return trayClones.get(m);
+      };
+      model.traverse((o) => {
+        if (o.isMesh && !/bar/i.test(o.name) && /tray|rim|frame|post|clip/i.test(o.name)) o.material = Array.isArray(o.material) ? o.material.map(conv2) : conv2(o.material);
+      });
+    }
   }
 
   setFloor(type) {

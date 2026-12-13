@@ -1,7 +1,7 @@
 // Money + shop listing helpers. Pure logic.
 import { bus } from '../core/events.js';
 import { state } from './state.js';
-import { BREEDS, FOODS, TREATS, MEDICINE, ITEMS, CAGES, FLOORS } from './data.js';
+import { BREEDS, FOODS, TREATS, MEDICINE, ITEMS, CAGES, FLOORS, CAGE_STYLES } from './data.js';
 
 /** Adds (or with a negative amount, removes) money. Emits 'money:changed' { money, delta, reason }. */
 export function addMoney(amount, reason = '') {
@@ -84,6 +84,18 @@ export function getShopTabs() {
         note: `Have: ${state.inventory.floors?.[id] || 0}`,
       })),
     ],
+  });
+  const curStyle = state.cage.style || 'classic';
+  const ownedStyles = state.cage.ownedStyles || ['classic'];
+  tabs.push({
+    id: 'cagestyle', label: 'Cage Styles', icon: 'cage',
+    items: Object.entries(CAGE_STYLES).map(([id, st]) => {
+      const owned = ownedStyles.includes(id), inUse = curStyle === id;
+      return {
+        id, kind: 'cagestyle', name: st.name, desc: st.desc, price: owned ? 0 : st.price, icon: 'cage',
+        owned, disabled: inUse, note: inUse ? 'In use' : owned ? 'Owned' : undefined,
+      };
+    }),
   });
   return tabs;
 }

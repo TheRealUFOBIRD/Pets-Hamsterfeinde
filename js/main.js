@@ -359,6 +359,9 @@ const endPointer = (e) => {
   scenes.top()?.pointerUp?.(toP(e));
 };
 canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('mousedown', (e) => {
+  if (activePointer !== null && e.button !== 0) scenes.top()?.chordDown?.(toP(e));
+});
 canvas.addEventListener('pointercancel', endPointer);
 canvas.addEventListener('wheel', (e) => { e.preventDefault(); scenes.top()?.wheel?.(e.deltaY); }, { passive: false });
 // keyboard for scenes (WASD camera, F focus, TAB inventory); typing in text fields is left alone

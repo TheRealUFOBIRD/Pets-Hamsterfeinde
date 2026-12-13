@@ -431,8 +431,11 @@ export function setToolbar(buttons, onPick) {
  * setInventory(slots [{ id, kind, group, icon, name, desc, how, label, count, disabled? }] | null, onGrab(slot, pointerEvent))
  * null hides the bag (scenes without one); [] shows an empty bag. The bag is a button next to the
  * toolbar (TAB) that opens a window with the things grouped by kind. pointerdown on a filled slot
- * calls onGrab; the caller tracks the drag with window pointer events (see dragGhost).
+ * held for DRAG_HOLD_MS (or dragged) calls onGrab(slot, event); a quick click calls
+ * onGrab(slot, event, { click: true }). The caller tracks the drag with window pointer events (see dragGhost).
  */
+const DRAG_HOLD_MS = 180;   // press this long on a bag slot before the drag starts (and the bag closes)
+const DRAG_START_PX = 7;    // ...or move this far
 export function setInventory(slots, onGrab) {
   ensure();
   S.invGrab = onGrab || null;
@@ -515,11 +518,26 @@ export function setInventory(slots, onGrab) {
           try { if (n.hasPointerCapture?.(ev.pointerId)) n.releasePointerCapture(ev.pointerId); } catch (_) { /* ignore */ }
           snd('ui_click');
           showInvInfo(rec);
-          S.invGrab && S.invGrab(d, ev);
+          // wait a moment: holding (or moving) starts the drag, a quick click stays a click
+          const x0 = ev.clientX, y0 = ev.clientY, pid = ev.pointerId;
+          let last = ev, settled = false;
+          const stop = () => {
+            settled = true; clearTimeout(timer);
+            window.removeEventListener('pointermove', mv, true);
+            window.removeEventListener('pointerup', up, true);
+            window.removeEventListener('pointercancel', up, true);
+          };
+          const grab = () => { if (settled) return; stop(); S.invGrab && S.invGrab(d, last); };
+          const mv = (e) => { if (e.pointerId !== pid) return; last = e; if (Math.hypot(e.clientX - x0, e.clientY - y0) > DRAG_START_PX) grab(); };
+          const up = (e) => { if (e.pointerId !== pid || settled) return; stop(); S.invGrab && S.invGrab(d, e, { click: true }); };
+          const timer = setTimeout(grab, DRAG_HOLD_MS);
+          window.addEventListener('pointermove', mv, true);
+          window.addEventListener('pointerup', up, true);
+          window.addEventListener('pointercancel', up, true);
         });
         S.invSlots.set(sl.id, rec);
         grid.appendChild(n);
-        if (!S.invCollapsed) enter(n, 'e-pop', Math.min(0.4, i++ * 0.025));
+        if (!S.invCollapsed) enter(n, 'e-in', Math.min(0.4, i++ * 0.025));
       }
       body.appendChild(grid);
     }
@@ -602,7 +620,7 @@ function applyBagTab(animate = true) {
     for (let k = shown.length; k < cells; k++) body.appendChild(el('div', 'bag-ph'));
   }
   if (S.inv.hoverRec && !shown.includes(S.inv.hoverRec.el)) showInvInfo(null);
-  if (animate && !S.invCollapsed) shown.forEach((n, k) => enter(n, 'e-pop', Math.min(0.3, k * 0.03)));
+  if (animate && !S.invCollapsed) shown.forEach((n, k) => enter(n, 'e-in', Math.min(0.3, k * 0.03)));
   body.scrollTop = 0;
 }
 function hideInvInfo(rec) {
@@ -633,7 +651,7 @@ export function toggleInventory(open) {
     p.classList.remove('hidden', 'out');
     placeBag();
     p.classList.remove('bag-in'); void p.offsetWidth; p.classList.add('bag-in');
-    [...p.querySelectorAll('.bag-grid:not(.hidden) .slot, .bag-ph')].forEach((n, i) => enter(n, 'e-pop', Math.min(0.4, 0.06 + i * 0.025)));
+    [...p.querySelectorAll('.bag-grid:not(.hidden) .slot, .bag-ph')].forEach((n, i) => enter(n, 'e-in', Math.min(0.4, 0.06 + i * 0.025)));
   } else {
     p.classList.add('out');
     setTimeout(() => { if (S.invCollapsed) p.classList.add('hidden'); p.classList.remove('out'); }, 180);
@@ -850,7 +868,7 @@ export function showHamsterPanel(card, actions = [], onAction) {
       const b = button(a.label, { icon: a.icon || a.id, color: a.color || ACTION_COLORS[i % ACTION_COLORS.length], disabled: a.disabled });
       press(b, () => P.onAction && P.onAction(a.id));
       act.appendChild(b);
-      enter(b, 'e-pop', 0.1 + i * 0.04);
+      enter(b, 'e-in', 0.1 + i * 0.04);
     });
     if (!(actions || []).length) act.remove();
     P.mood = null;
@@ -962,7 +980,7 @@ export function dialog({ title, text, buttons, input, icon } = {}) {
       const n = button(b.label, { icon: b.icon, color, disabled: b.disabled });
       press(n, () => finish(b), { sound: null });
       row.appendChild(n);
-      enter(n, 'e-pop', 0.12 + i * 0.05);
+      enter(n, 'e-in', 0.12 + i * 0.05);
     });
     box.appendChild(row);
     if (inp) setTimeout(() => { inp.focus(); inp.select(); }, 60);
@@ -997,7 +1015,7 @@ export function openList({ title, items = [], onPick, cancelLabel = 'Cancel', ic
       if (it.disabled) r.setAttribute('aria-disabled', 'true');
       press(r, () => finish(it.id), { sound: null });
       rows.appendChild(r);
-      enter(r, 'e-pop', 0.08 + Math.min(i, 10) * 0.035);
+      enter(r, 'e-in', 0.08 + Math.min(i, 10) * 0.035);
     });
     box.appendChild(rows);
     if (cancelLabel) {
@@ -1087,7 +1105,7 @@ export function openSettings({ title = 'Settings', sections = [], onChange, onPr
           row.appendChild(b);
         }
         card.appendChild(row);
-        enter(row, 'e-pop', 0.06 + Math.min(ri++, 12) * 0.035);
+        enter(row, 'e-in', 0.06 + Math.min(ri++, 12) * 0.035);
       }
       s.appendChild(card);
       scroll.appendChild(s);
@@ -1206,7 +1224,7 @@ function renderShop(animate) {
       renderInfo(true);
     });
     sh.tilesEl.appendChild(t);
-    if (animate) enter(t, 'e-pop', Math.min(i, 14) * 0.03);
+    if (animate) enter(t, 'e-in', Math.min(i, 14) * 0.03);
   });
   if (!items.length) sh.tilesEl.appendChild(el('div', '', '<span style="font-family:var(--pixel);opacity:.7">Sold out!</span>'));
   if (!animate) sh.tilesEl.scrollTop = scrollTop;
@@ -1450,6 +1468,23 @@ export function setBuildMode(spec, onPress) {
   S.build = { frame, bar };
 }
 
+/** Floating "right click: Pet Hamster" control while a hamster is lifted. holdHint(false) hides it. */
+export function holdHint(on, onPress) {
+  ensure();
+  if (!on) {
+    const b = S.holdBar; S.holdBar = null;
+    if (b) { b.classList.add('out'); setTimeout(() => b.remove(), 220); }
+    return;
+  }
+  if (S.holdBar) return;
+  const bar = el('div', 'build-bar fctl-bar hold-bar');
+  const n = fctl({ icon: 'mouse_r', text: 'Pet Hamster', id: 'pet' }, 0, onPress);
+  bar.appendChild(n);
+  enter(n, 'e-rise', 0.02);
+  S.root.appendChild(bar);
+  S.holdBar = bar;
+}
+
 export function setControls(list) {
   ensure();
   const box = S.el.controls;
@@ -1509,7 +1544,6 @@ export function showTitle({ hasSave = false, onNew, onContinue, onSettings, onLa
   const word = 'Hamsterfeinde';
   const logo = el('div', 'logo', `<div class="pets">Pet's</div><div class="main">${[...word].map((ch, i) =>
     `<span style="--lc:${LOGO_COLORS[i % LOGO_COLORS.length]};animation-delay:${0.15 + i * 0.05}s, ${1 + i * 0.09}s">${ch}</span>`).join('')}</div>`);
-  const sub = el('div', 'title-sub', 'Care for them... <em>or don\'t.</em>');
   const btns = el('div', 'title-btns');
   const bNew = button('New Game', { icon: 'plus', color: 'orange', cls: 'big' });
   const bCont = button('Continue', { icon: 'home', color: 'sky', cls: 'big', disabled: !hasSave });
@@ -1517,8 +1551,7 @@ export function showTitle({ hasSave = false, onNew, onContinue, onSettings, onLa
   press(bCont, () => onContinue && onContinue(), { sound: 'ui_confirm' });
   btns.append(bNew, bCont);
   enter(bNew, 'e-pop', 1.05); enter(bCont, 'e-pop', 1.15);
-  const foot = el('div', 'title-foot', 'A mean little hamster game &middot; no hamsters were harmed (in real life)');
-  t.append(logo, sub, btns, foot);
+  t.append(logo, btns);
   S.root.appendChild(t);
   S.title = t;
 }

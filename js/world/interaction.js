@@ -1,7 +1,7 @@
 // Hand tool for any 3D scene: tap = select/poke, hold still (~0.35 s) = slowly lift into the hand
 // (let go during the lift to set it back down), drag across it = stroke/pet in place (onStroke;
 // scenes without onStroke lift on drag), release while swinging = THROW, release while still =
-// pet (onPet) / gentle put-down.
+// gentle drop. Right click while holding (petHeld) hands it to petting (onPet).
 // Also `Carry`: the same drag-plane + swing logic for any mesh (e.g. treats dragged from the UI).
 import * as THREE from 'three';
 import * as audio from '../audio/audio.js';
@@ -220,15 +220,24 @@ export class HandInteraction {
       // swung while still rising: that is a throw too (handled below)
     }
     if (still || v.length() < 2) {
-      e.release(new THREE.Vector3());      // gentle put-down
-      if (this.onPet) { try { this.onPet(e); } catch (err) { console.error(err); } }
-      else { try { this.onDrop?.(e); } catch (err) { console.error(err); } }
+      e.release(new THREE.Vector3());      // gentle drop (a "placing" fall never hurts)
+      try { this.onDrop?.(e); } catch (err) { console.error(err); }
     } else {
       shapeThrow(v);
       e.release(v);
       sfx('whoosh', { volume: Math.min(1, 0.4 + v.length() / 60), rate: 0.9 + Math.min(0.5, v.length() / 120) });
       try { this.onThrow?.(e, v.clone()); } catch (err) { console.error(err); }
     }
+  }
+
+  /** Right click while holding: hand the hamster over to petting (opts.onPet). */
+  petHeld() {
+    const e = this.held;
+    if (!e || !this.onPet) return false;
+    this.held = null; this.lift = null; this.pointerId = null;
+    e.release(new THREE.Vector3());
+    try { this.onPet(e); } catch (err) { console.error(err); }
+    return true;
   }
 
   _lift(p) {

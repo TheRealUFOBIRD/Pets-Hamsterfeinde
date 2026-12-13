@@ -174,9 +174,25 @@ export const CAGES = [
     size: { w: 10, d: 6, h: 5.5 }, maxItems: 9, maxHamsters: 3, icon: 'cage1' },
   { tier: 2, name: 'Deluxe Cage', desc: 'Lots of floor space. Four hamsters can live here happily.', price: 400,
     size: { w: 12, d: 7, h: 6 }, maxItems: 12, maxHamsters: 4, icon: 'cage2' },
-  { tier: 3, name: 'Hamster Palace', desc: 'The biggest cage money can buy. A playground kingdom.', price: 900,
+  { tier: 3, name: 'Hamster Palace', desc: 'A playground kingdom with room for four hamsters.', price: 900,
     size: { w: 15, d: 8, h: 6.5 }, maxItems: 16, maxHamsters: 4, icon: 'cage3' },
+  { tier: 4, name: 'Grand Cage', desc: 'Extra wide and extra deep. Room for five hamsters.', price: 1400,
+    size: { w: 16.4, d: 8.6, h: 6.5 }, maxItems: 20, maxHamsters: 5, icon: 'cage4' },
+  { tier: 5, name: 'Hamster Mansion', desc: 'Fills the whole table. Six hamsters and all the toys they want.', price: 2200,
+    size: { w: 17.2, d: 9.2, h: 6.5 }, maxItems: 24, maxHamsters: 6, icon: 'cage5' },
 ];
+
+// Cage colour styles: tray / rim / top-frame colour and bar finish. Bought once, then free to switch.
+export const CAGE_STYLES = {
+  classic: { name: 'Classic Red', desc: 'The good old red cage.', price: 0, tray: '#d8282e', bars: 'metal' },
+  ocean: { name: 'Ocean Blue', desc: 'Deep blue tray with white bars.', price: 120, tray: '#2f7ad0', bars: 'white' },
+  mint: { name: 'Mint Fresh', desc: 'Cool mint green with white bars.', price: 120, tray: '#36b884', bars: 'white' },
+  bubblegum: { name: 'Bubblegum', desc: 'Sweet pink with white bars.', price: 150, tray: '#ee6aa8', bars: 'white' },
+  sunny: { name: 'Sunshine', desc: 'Bright yellow with sky-blue bars.', price: 150, tray: '#f2b824', bars: 'blue' },
+  forest: { name: 'Forest Cabin', desc: 'Moss green with wooden bars.', price: 220, tray: '#5f8a34', bars: 'wood' },
+  royal: { name: 'Royal Purple', desc: 'Purple tray with golden bars. Fancy!', price: 320, tray: '#7a44c0', bars: 'gold' },
+  midnight: { name: 'Midnight Gold', desc: 'Dark night blue with golden bars.', price: 400, tray: '#2e2c48', bars: 'gold' },
+};
 
 // Floors. comfort ~0.5..2 (1 = normal) affects happiness drift; dirtMul scales dirt growth.
 export const FLOORS = {
