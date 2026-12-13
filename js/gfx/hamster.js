@@ -434,10 +434,10 @@ const ANIMS = {
   walk: {
     loop: true, cycle: 1.6, blendIn: 0.18,
     fn(t, p, m) {
-      // stop-and-go like a real hamster: a short dash of steps, then a sniffing pause
-      const cyc = 1.6, lt = (t + m.seedOff) % cyc;
-      const w = lt < 1.1 ? ease(lt / 0.12) : 1 - ease((lt - 1.1) / 0.16);
-      p.move = w;
+      // a steady trot (pauses come from the brain: sniff / look-around modes between walks)
+      const cyc = 1.6;
+      const w = 1;
+      p.move = 1;
       const ph = t * 19;
       p.fl = 0.5 * S(ph) * w; p.fr = -0.5 * S(ph) * w; p.hl = -0.5 * S(ph) * w; p.hrr = 0.5 * S(ph) * w;
       p.extF = 1 + 0.08 * A(C(ph)) * w; p.extH = 1 + 0.08 * A(C(ph)) * w;
