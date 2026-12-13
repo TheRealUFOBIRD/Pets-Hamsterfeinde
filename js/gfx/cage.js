@@ -9,6 +9,7 @@
 import * as THREE from 'three';
 import { tex } from './textures.js';
 import { lambert, transformBox, rotY, disposeTree } from './common.js';
+import { preloadModels, getModel, findNode } from './models.js';
 
 export const CAGE_SIZES = [
   { w: 8, d: 5, h: 5 },
@@ -26,6 +27,13 @@ const FLOOR_BITS = {
 };
 const BAR_COLORS = { metal: '#c4dcf0', blue: '#9cc8f0', white: '#f4f4f4', wood: '#c8783a', gold: '#e8c04a' };
 const TRAY_H = 0.7, FLOOR_Y = 0.3;
+const WALL_NODES = ['wall_back', 'wall_front', 'wall_left', 'wall_right'];   // same order as this.walls
+const WALL_NORMALS = [[0, -1], [0, 1], [-1, 0], [1, 0]];
+
+/** Load the Blockbench cage models (cage/cage_t0..3, see docs/MODELS.md); missing ones fall back. */
+export async function preloadCageModels() {
+  await preloadModels(CAGE_SIZES.map((_, i) => 'cage/cage_t' + i));
+}
 
 class Cage {
   constructor({ tier = 0, floor = 'bedding', bars = 'metal' } = {}) {
@@ -38,24 +46,10 @@ class Cage {
     this.items = [];
     this.dirt = 0;
 
-    // --- tray (slanted square frustum)
-    const red = lambert({ color: '#d8282e', side: 'double' });
-    const redDark = lambert({ color: '#a81a20' });
-    const trayGeo = new THREE.CylinderGeometry(Math.SQRT1_2, Math.SQRT1_2 * 0.94, TRAY_H, 4, 1, true);
-    trayGeo.rotateY(PI4);
-    const tray = new THREE.Mesh(trayGeo, red);
-    tray.scale.set(w + 0.2, 1, d + 0.2);
-    tray.position.y = TRAY_H / 2;
-    this.object3D.add(tray);
-    const bottom = new THREE.Mesh(new THREE.BoxGeometry(w + 0.05, 0.1, d + 0.05), redDark);
-    bottom.position.y = 0.05;
-    this.object3D.add(bottom);
-    // rim
-    const rimMat = lambert({ color: '#c01e24' });
-    for (const sd of [-1, 1]) {
-      const a = new THREE.Mesh(new THREE.BoxGeometry(w + 0.4, 0.1, 0.18), rimMat); a.position.set(0, TRAY_H, sd * (d / 2 + 0.1)); this.object3D.add(a);
-      const b = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.1, d + 0.4), rimMat); b.position.set(sd * (w / 2 + 0.1), TRAY_H, 0); this.object3D.add(b);
-    }
+    // Blockbench model (tray, rim, bars, frame) if there is one, else the procedural cage
+    const model = getModel('cage/cage_t' + tier);
+    if (model) this.useModel(model, bars);
+    else this.buildProcedural(bars);
 
     // --- floor
     this.floorMat = new THREE.MeshLambertMaterial();
@@ -85,6 +79,30 @@ class Cage {
     }
     this.poop.count = 0;
     this.object3D.add(this.poop);
+    this.setFloor(floor);
+  }
+
+  buildProcedural(bars) {
+    const { w, d, h } = this.size;
+    const mt = new THREE.Matrix4();
+    // --- tray (slanted square frustum)
+    const red = lambert({ color: '#d8282e', side: 'double' });
+    const redDark = lambert({ color: '#a81a20' });
+    const trayGeo = new THREE.CylinderGeometry(Math.SQRT1_2, Math.SQRT1_2 * 0.94, TRAY_H, 4, 1, true);
+    trayGeo.rotateY(PI4);
+    const tray = new THREE.Mesh(trayGeo, red);
+    tray.scale.set(w + 0.2, 1, d + 0.2);
+    tray.position.y = TRAY_H / 2;
+    this.object3D.add(tray);
+    const bottom = new THREE.Mesh(new THREE.BoxGeometry(w + 0.05, 0.1, d + 0.05), redDark);
+    bottom.position.y = 0.05;
+    this.object3D.add(bottom);
+    // rim
+    const rimMat = lambert({ color: '#c01e24' });
+    for (const sd of [-1, 1]) {
+      const a = new THREE.Mesh(new THREE.BoxGeometry(w + 0.4, 0.1, 0.18), rimMat); a.position.set(0, TRAY_H, sd * (d / 2 + 0.1)); this.object3D.add(a);
+      const b = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.1, d + 0.4), rimMat); b.position.set(sd * (w / 2 + 0.1), TRAY_H, 0); this.object3D.add(b);
+    }
 
     // --- bars (4 wall groups, one instanced mesh each)
     const barMat = lambert({ color: BAR_COLORS[bars] || BAR_COLORS.metal });
@@ -119,7 +137,35 @@ class Cage {
       this.object3D.add(p);
       (this.posts ||= []).push(p);
     }
-    this.setFloor(floor);
+  }
+
+  // Blockbench cage: wall_back (-Z) / wall_front (+Z) / wall_left (-X) / wall_right (+X) groups hold
+  // that side's bars and top rail (hidden by setCameraPos), post_{left|right}_{back|front} are the
+  // corner posts, and every element named *bar* is white and gets tinted with BAR_COLORS.
+  useModel(model, bars) {
+    model.name = 'bbmodel';
+    this.object3D.add(model);
+    this.walls = WALL_NODES.map((name, i) => {
+      let g = findNode(model, name);
+      if (!g) { g = new THREE.Group(); g.name = name; model.add(g); }
+      g.userData.normal = new THREE.Vector3(WALL_NORMALS[i][0], 0, WALL_NORMALS[i][1]);
+      return g;
+    });
+    this.posts = [];
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      const p = findNode(model, 'post_' + (sx < 0 ? 'left' : 'right') + '_' + (sz < 0 ? 'back' : 'front'));
+      if (p) { p.userData.corner = [sx, sz]; this.posts.push(p); }
+    }
+    // per-cage tinted clone of the bar material (the model's own material stays shared)
+    const tint = new THREE.Color(BAR_COLORS[bars] || BAR_COLORS.metal);
+    const clones = new Map();
+    const conv = (m) => {
+      if (!clones.has(m)) { const c = m.clone(); c.color.copy(tint); c.userData = { ...m.userData, shared: false }; clones.set(m, c); }
+      return clones.get(m);
+    };
+    model.traverse((o) => {
+      if (o.isMesh && /bar/i.test(o.name)) o.material = Array.isArray(o.material) ? o.material.map(conv) : conv(o.material);
+    });
   }
 
   setFloor(type) {

@@ -177,7 +177,7 @@ export const FLOORS = {
 export const FRIENDS = {
   lena: {
     name: 'Lena', desc: 'Your sweet neighbour. Loves her one fluffy hamster more than anything.',
-    room: 'friend_lena', temper: 'sweet', color: '#ff8fb8', angerMul: 1.0, travelSeconds: 35,
+    room: 'friend_lena', temper: 'sweet', color: '#ff8fb8', angerMul: 1.0, travelSeconds: 14,
     hamsters: [{ name: 'Mochi', breed: 'cream', temper: 'calm' }],
     lines: {
       greet: ['Hiii! Mochi has been waiting for you!', 'Come in, come in! I just cleaned the cage!'],
@@ -191,7 +191,7 @@ export const FRIENDS = {
   },
   tobi: {
     name: 'Tobi', desc: 'Chill gamer friend. His two hamsters live next to his PC and watch him play all night.',
-    room: 'friend_tobi', temper: 'chill', color: '#7fc4ff', angerMul: 0.6, travelSeconds: 45,
+    room: 'friend_tobi', temper: 'chill', color: '#7fc4ff', angerMul: 0.6, travelSeconds: 17,
     hamsters: [{ name: 'Pixel', breed: 'black', temper: 'playful' }, { name: 'Byte', breed: 'dwarf_grey', temper: 'shy' }],
     lines: {
       greet: ['Yo! Grab a seat, I am just finishing this round.', 'Ayy, the hamster whisperer is here.'],
@@ -205,7 +205,7 @@ export const FRIENDS = {
   },
   greta: {
     name: 'Greta', desc: 'Strict old lady from the corner house. Three well-behaved hamsters and zero patience.',
-    room: 'friend_greta', temper: 'strict', color: '#c9a2ff', angerMul: 1.9, travelSeconds: 60,
+    room: 'friend_greta', temper: 'strict', color: '#c9a2ff', angerMul: 1.9, travelSeconds: 20,
     hamsters: [
       { name: 'Baron', breed: 'golden', temper: 'grumpy' },
       { name: 'Erna', breed: 'white', temper: 'calm' },

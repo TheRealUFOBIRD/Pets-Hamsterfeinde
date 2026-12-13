@@ -55,7 +55,7 @@
     const probe = `const M=${JSON.stringify(MODS)};const out={};
       for (const [k,names] of Object.entries(M)) { try { const m = await import('../js/'+k); out[k] = names.every(n => n in m); } catch (e) { out[k] = false; } }
       parent.postMessage({ worldProbe: out }, '*');`;
-    fr.srcdoc = `<!DOCTYPE html><script type="importmap">{"imports":{"three":"../lib/three.module.min.js"}}<\/script><canvas id="game"></canvas><script type="module">${probe}<\/script>`;
+    fr.srcdoc = `<!DOCTYPE html><script type="importmap">{"imports":{"three": "../lib/three.module.min.js", "three/addons/": "../lib/addons/"}}<\/script><canvas id="game"></canvas><script type="module">${probe}<\/script>`;
     let done = false;
     const finish = (ok) => { if (done) return; done = true; fr.remove(); boot(ok); };
     window.addEventListener('message', (e) => { if (e.data && e.data.worldProbe) finish(e.data.worldProbe); });

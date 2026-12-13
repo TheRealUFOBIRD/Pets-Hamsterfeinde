@@ -10,7 +10,7 @@ const S = {
   modals: [],          // stack of { layer, cancel() }
   cards: new Map(),
   toolKey: null, toolPick: null, toolBtns: new Map(),
-  invKey: null, invGrab: null, invSlots: new Map(), invCollapsed: false,
+  invKey: null, invGrab: null, invSlots: new Map(), invCollapsed: true,
   money: { init: false, shown: 0, target: 0, from: 0, t0: 0, dur: 500, raf: 0, timer: 0 },
   clock: { day: null, hour: null, text: null },
   meters: new Map(),
@@ -371,18 +371,14 @@ export function setInventory(slots, onGrab) {
   if (!S.inv) {
     const e = el('div', 'inv frame sm paper' + (S.invCollapsed ? ' collapsed' : ''));
     const tog = button(null, { color: 'lime', cls: 'inv-toggle' });
-    tog.innerHTML = '<span class="chev">&#9664;</span>';
-    tog.title = 'Show / hide items';
-    const lab = el('div', 'inv-label', 'ITEMS');
+    tog.innerHTML = '<span class="key">TAB</span><span class="t">Inventory</span>';
+    tog.title = 'Open / close the inventory (TAB)';
+    const lab = el('div', 'inv-label', '');
     const row = el('div', 'inv-slots');
     const info = el('div', 'inv-info-pos');
     info.style.cssText = 'position:absolute;bottom:calc(100% + .45em);left:0;transform:translateX(-50%);pointer-events:none;';
     e.append(tog, lab, row, info);
-    press(tog, () => {
-      S.invCollapsed = !S.invCollapsed;
-      e.classList.toggle('collapsed', S.invCollapsed);
-      snd(S.invCollapsed ? 'ui_close' : 'ui_open');
-    }, { sound: null });
+    press(tog, () => toggleInventory(), { sound: null });
     row.addEventListener('wheel', (ev) => {
       if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) { row.scrollLeft += ev.deltaY; ev.preventDefault(); }
     }, { passive: false });
@@ -452,6 +448,48 @@ function hideInvInfo(rec) {
   S.inv.hoverRec = null;
   S.inv.info.innerHTML = '';
   S.inv.info._html = null;
+}
+
+/** Open / close the inventory bar (TAB). open: true | false | undefined (toggle). */
+export function toggleInventory(open) {
+  if (!S.inv) return false;
+  const want = open === undefined ? S.invCollapsed : !!open;
+  if (want === !S.invCollapsed) return want;
+  S.invCollapsed = !want;
+  S.inv.el.classList.toggle('collapsed', S.invCollapsed);
+  snd(S.invCollapsed ? 'ui_close' : 'ui_open');
+  return want;
+}
+
+/** Small floating menu at screen position (x, y): items [{ id, label, icon?, disabled? }].
+ *  Resolves with the picked id, or null when dismissed (click elsewhere, Escape, right-click). */
+export function contextMenu(x, y, items, title) {
+  ensure();
+  closeContextMenu();
+  return new Promise((resolve) => {
+    const box = el('div', 'ctx-menu frame sm paper');
+    if (title) box.appendChild(el('div', 'ctx-title', title));
+    const done = (id) => { closeContextMenu(); resolve(id); };
+    for (const it of items) {
+      const b = button(it.label, { color: it.color || 'grey', icon: it.icon, cls: 'ctx-btn' });
+      if (it.disabled) { b.classList.add('disabled'); b.title = it.desc || ''; }
+      press(b, () => { if (it.disabled) { snd('ui_error'); shakeEl(b); return; } done(it.id); });
+      box.appendChild(b);
+    }
+    S.root.appendChild(box);
+    const r = box.getBoundingClientRect();
+    box.style.left = Math.min(x + 6, window.innerWidth - r.width - 8) + 'px';
+    box.style.top = Math.min(y + 6, window.innerHeight - r.height - 8) + 'px';
+    enter(box, 'e-pop', 0);
+    const away = (ev) => { if (!box.contains(ev.target)) { ev.preventDefault?.(); done(null); } };
+    const key = (ev) => { if (ev.key === 'Escape') done(null); };
+    setTimeout(() => { window.addEventListener('pointerdown', away, true); window.addEventListener('keydown', key, true); }, 0);
+    S.ctx = { box, off: () => { window.removeEventListener('pointerdown', away, true); window.removeEventListener('keydown', key, true); } };
+  });
+}
+export function closeContextMenu() {
+  if (!S.ctx) return;
+  const c = S.ctx; S.ctx = null; c.off(); removeAnimated(c.box, 'out', 8);
 }
 
 /** dragGhost(icon | null, x, y) — floating icon following the pointer during a drag (null hides). */

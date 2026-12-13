@@ -7,11 +7,15 @@
 import * as THREE from 'three';
 import { tex } from './textures.js';
 import { lambert, basic, cachedGeo, box, cyl, makeBlobShadow, qt } from './common.js';
+import { getModel, preloadModels } from './models.js';
 
 const PI = Math.PI;
 
 export const ITEM_TYPES = ['food_bowl', 'water_bottle', 'wheel', 'house', 'castle', 'tube', 'sand_bath', 'hammock', 'seesaw',
   'chew_toy', 'ball', 'igloo', 'stump_house', 'log_house', 'wood_block', 'arch_tunnel', 'climb_tower'];
+
+/** Load the Blockbench models of all items (assets/models/items/<type>.glb). Call once at startup. */
+export function preloadItemModels() { return preloadModels(ITEM_TYPES.map((t) => 'items/' + t)); }
 
 // ------------------------------------------------------------------ materials
 const M = {
@@ -31,6 +35,7 @@ const M = {
 
 function addShadow(g, w, d) {
   const s = makeBlobShadow(1);
+  s.userData.keep = true;
   s.scale.set(w * 0.62, 1, d * 0.62);
   g.add(s);
   return s;
@@ -106,6 +111,7 @@ const BUILD = {
       pel.setMatrixAt(i, mtx);
     });
     pel.count = N;
+    pel.userData.keep = true;           // food stays procedural (fill level / food colours)
     g.add(pel);
     const FOOD_COLS = {
       seeds: ['#3a3634', '#ece4cc', '#e0b83a', '#8a6a3a', '#5aa040'],
@@ -145,6 +151,7 @@ const BUILD = {
     const wg = new THREE.Group(); wg.position.set(0, 1.52, bz); g.add(wg);
     const wgeo = cachedGeo('bottleWater2', () => { const gg = new THREE.CylinderGeometry(0.27, 0.27, 1.45, 8); gg.translate(0, 0.725, 0); return gg; });
     const wm = m(wgeo, water, 0, 0, 0, wg);
+    wm.userData.keep = true;            // water level stays procedural
     m(cyl(0.48, 0.48, 0.16, 8), orange, 0, 1.46, bz, g);
     m(cyl(0.44, 0.4, 0.5, 8), greenT, 0, 1.13, bz, g);
     m(cyl(0.12, 0.12, 0.2, 8), white, 0, 0.82, bz, g);
@@ -169,6 +176,7 @@ const BUILD = {
     const R = 1.05, W = 0.8, CYH = 1.27;
     const spinner = new THREE.Group();
     spinner.position.set(0, CYH, 0);
+    spinner.userData.slot = 'spinner';
     g.add(spinner);
     const ring = m(cachedGeo('wheelRing', () => { const gg = new THREE.CylinderGeometry(R, R, W, 12, 1, true); gg.rotateZ(PI / 2); return gg; }), M.green(), 0, 0, 0, spinner);
     ring.renderOrder = 2;
@@ -354,7 +362,7 @@ const BUILD = {
     const wood = M.wood();
     const half = cachedGeo('seesawSupport', () => { const gg = new THREE.CylinderGeometry(0.42, 0.42, 0.12, 8, 1, false, -PI / 2, PI); gg.rotateX(PI / 2); return gg; });
     for (const sd of [-1, 1]) m(half, wood, 0, 0, sd * 0.36, g);
-    const pivot = new THREE.Group(); pivot.position.y = 0.46; g.add(pivot);
+    const pivot = new THREE.Group(); pivot.position.y = 0.46; pivot.userData.slot = 'pivot'; g.add(pivot);
     m(boxUV(2.6, 0.08, 0.6, 1), lambert({ map: tex('wood_light', { repeat: [1, 1] }) }), 0, 0.02, 0, pivot);
     for (const sd of [-1, 1]) m(box(0.06, 0.16, 0.6), wood, sd * 1.27, 0.1, 0, pivot);
     m(cyl(0.05, 0.05, 0.86, 6), M.metal(), 0, 0, 0, pivot).rotation.x = PI / 2;
@@ -385,6 +393,7 @@ const BUILD = {
     const b3 = m(cachedGeo('wickerBand'), lambert({ color: '#a8743a' }), 0, 0, 0, ball); b3.rotation.x = PI / 2;
     void bands;
     it.spinner = ball;
+    ball.userData.slot = 'spinner';
     it.footprint = { w: 0.75, d: 0.75 };
     it.uses = [{ kind: 'play', x: 0, y: 0, z: 0.75, facing: PI }];
     it.colliderBoxes = [B(-0.34, 0, -0.34, 0.34, 0.72, 0.34)];
@@ -543,6 +552,31 @@ function hollow(W, Hh, D, dw, dh, roofTop) {
 
 function hash(s) { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return h; }
 
+const EMPTY = new THREE.BufferGeometry(); EMPTY.userData.shared = true;
+/**
+ * Swap the procedural look for the Blockbench model, keeping everything the game needs:
+ * use points, colliders and state live on the Item; meshes marked userData.keep (shadow, food,
+ * water) stay; animated nodes (userData.slot = 'spinner' | 'pivot') stay and receive the
+ * children of the model's node of the same name (its origin = the same pivot point).
+ */
+function useModel(g, model) {
+  if (!model) return;
+  const slots = {};
+  g.traverse((o) => { if (o.userData.slot) slots[o.userData.slot] = o; });
+  const kept = new Set();
+  g.traverse((o) => { if (o.userData.keep) o.traverse((c) => kept.add(c)); });
+  g.traverse((o) => { if (o.isMesh && !kept.has(o)) { o.geometry = EMPTY; } });
+  for (const [name, slot] of Object.entries(slots)) {
+    let node = null;
+    model.traverse((o) => { if (!node && o.name === name) node = o; });
+    if (!node) continue;
+    for (const c of [...node.children]) slot.add(c);
+    node.removeFromParent();
+  }
+  model.name = 'bbmodel';
+  g.add(model);
+}
+
 class Item {
   constructor(type, opts = {}) {
     if (!BUILD[type]) {
@@ -560,8 +594,10 @@ class Item {
     this.state = {};
     this.setState = () => {};
     this.update = () => {};
-    if (BUILD[type]) BUILD[type](this.object3D, this);
-    else {
+    if (BUILD[type]) {
+      BUILD[type](this.object3D, this);
+      useModel(this.object3D, getModel('items/' + type));
+    } else {
       m(box(0.8, 0.8, 0.8), lambert({ color: '#ff00ff' }), 0, 0.4, 0, this.object3D);
       this.colliderBoxes = [B(-0.4, 0, -0.4, 0.4, 0.8, 0.4)];
     }

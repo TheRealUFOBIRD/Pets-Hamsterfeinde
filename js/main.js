@@ -10,6 +10,8 @@ import { BREEDS, FRIENDS, HAMSTER_NAMES } from './game/data.js';
 import { TitleScene } from './scenes/titleScene.js';
 import { CageScene } from './scenes/cageScene.js';
 import { TravelScene } from './world/travelScene.js';
+import { preloadItemModels } from './gfx/items.js';
+import { preloadCageModels } from './gfx/cage.js';
 
 let playing = false; // sim runs only once a game is loaded
 let homeScene = null;
@@ -31,6 +33,7 @@ function unlockAudio() {
 window.addEventListener('pointerdown', unlockAudio);
 window.addEventListener('keydown', unlockAudio);
 
+await preloadItemModels(); await preloadCageModels();   // Blockbench models (missing ones fall back to the procedural look)
 showTitle();
 
 // ------------------------------------------------------------------ flow
@@ -55,15 +58,15 @@ async function startNewGame() {
     if (r?.button !== 'yes') return;
   }
   ui.hideTitle();
-  game.newGame();
   const starters = ['golden', 'panda', 'black'].filter((b) => BREEDS[b]);
-  let breed = null;
-  while (!breed) {
-    breed = await ui.openList({
-      title: 'Pick your first hamster — it\'s free!',
-      items: starters.map((id) => ({ id, label: BREEDS[id].name, desc: BREEDS[id].desc, icon: 'hamster_' + id })),
-    });
-  }
+  const breed = await ui.openList({
+    title: 'Pick your first hamster — it\'s free!',
+    items: starters.map((id) => ({ id, label: BREEDS[id].name, desc: BREEDS[id].desc, icon: 'hamster_' + id })),
+    cancelLabel: 'Back',
+  });
+  // Back / click outside: return to the title menu, the old save stays untouched
+  if (!breed) { showTitle(); return; }
+  game.newGame();
   const suggestion = HAMSTER_NAMES[Math.floor(Math.random() * HAMSTER_NAMES.length)];
   const r = await ui.dialog({
     title: 'Name your hamster',
@@ -296,6 +299,15 @@ const endPointer = (e) => {
 canvas.addEventListener('pointerup', endPointer);
 canvas.addEventListener('pointercancel', endPointer);
 canvas.addEventListener('wheel', (e) => { e.preventDefault(); scenes.top()?.wheel?.(e.deltaY); }, { passive: false });
+// keyboard for scenes (WASD camera, F focus, TAB inventory); typing in text fields is left alone
+const typing = (e) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName || '') || e.target?.isContentEditable;
+window.addEventListener('keydown', (e) => {
+  if (typing(e) || ui.isModalOpen?.()) return;
+  if (e.key === 'Tab') e.preventDefault();
+  scenes.top()?.keyDown?.(e);
+});
+window.addEventListener('keyup', (e) => { if (!typing(e)) scenes.top()?.keyUp?.(e); });
+window.addEventListener('blur', () => scenes.top()?.keyUp?.({ blur: true }));
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 // debug handle

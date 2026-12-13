@@ -12,7 +12,7 @@ import { createHamsterModel } from '../gfx/hamster.js';
 import { createFX } from '../gfx/fx.js';
 import { PhysicsWorld } from '../world/physics.js';
 import { HamsterEntity } from '../world/hamsterEntity.js';
-import { HandInteraction, Carry } from '../world/interaction.js';
+import { HandInteraction, Carry, pointOnDragPlane, shapeThrow } from '../world/interaction.js';
 import { Projectiles, makeDefaultTreatMesh } from '../world/projectiles.js';
 import { PettingScene } from '../world/petting.js';
 import { HamsterBrain, resetBrainShared } from '../game/brain.js';
@@ -43,6 +43,9 @@ export class CageScene {
     this.build = null; // build mode state
     this.dying = new Set();
     this.angerTalkCooldown = 0;
+    this.keys = new Set();                 // held camera keys (WASD / arrows)
+    this.pan = new THREE.Vector3();        // camera pan offset from the cage centre
+    this.putDown = null;                   // top-down "where do I set it down" mode after petting
   }
 
   // ---------------------------------------------------------------- setup
@@ -71,6 +74,7 @@ export class CageScene {
       this.orbit.pitch = Math.asin(THREE.MathUtils.clamp(off.y / off.length(), 0.2, 1));
     }
     this.baseDist = this.orbit.dist;
+    this.camHome = { yaw: this.orbit.yaw, pitch: this.orbit.pitch, dist: this.orbit.dist };
     this.cageTarget = this.orbit.target.clone();
     this.updateCamera();
 
@@ -88,6 +92,9 @@ export class CageScene {
       onThrow: (e, speed) => this.onThrow(e, speed),
       onDrop: (e) => this.onDrop(e),
       onPet: (e) => this.startPetting(e),
+      lateral: true,
+      onStroke: (e, p, over) => this.strokeInCage(e, p, over),
+      onStrokeEnd: (e) => this.endStrokeInCage(e),
     });
 
     this.unsubs.push(bus.on('hamster:hurt', (d) => this.onHurt(d)));
@@ -129,6 +136,7 @@ export class CageScene {
     this.pettingId = null;
     if (!e) return;
     e.object3D.visible = true;
+    if (!result?.thrown && e.record.alive && e.state !== 'dead') { this.startPutDown(e); this.refreshInventory(); this.refreshCards(true); return; }
     if (result?.thrown && e.record.alive) {
       // the throw damage was already applied in the close-up: it just tumbles back into the cage
       const bb = this.cage.getBounds();
@@ -247,7 +255,6 @@ export class CageScene {
       return [
         { id: 'hand', label: 'Hand', icon: 'hand', active: this.tool === 'hand' },
         { id: 'clean', label: 'Clean', icon: 'clean', badge: this.cageState.dirt > 0.5 ? '!' : null },
-        { id: 'build', label: 'Build', icon: 'build', active: this.tool === 'build' },
         { id: 'shop', label: 'Shop', icon: 'shop' },
         { id: 'visit', label: 'Visit', icon: 'car' },
         { id: 'menu', label: 'Menu', icon: 'info' },
@@ -255,7 +262,6 @@ export class CageScene {
     }
     return [
       { id: 'hand', label: 'Hand', icon: 'hand', active: true },
-      { id: 'treatfriend', label: 'Treat', icon: 'treat' },
       { id: 'home', label: 'Go home', icon: 'home' },
     ];
   }
@@ -270,7 +276,7 @@ export class CageScene {
       case 'hand':
         this.exitBuild();
         this.setTool('hand');
-        ui.hint('Tap a hamster to see it. Drag it to pick it up — and let go to throw!');
+        ui.hint('Click a hamster to see it. Stroke it to pet it. Hold still on it to lift it up — and swing to throw! TAB: inventory. Right-click an item to move it.');
         setTimeout(() => ui.hint(null), 3500);
         break;
       case 'feed': return this.doFeed();
@@ -342,9 +348,7 @@ export class CageScene {
     const mine = rec.owner === 'player';
     const actions = rec.alive
       ? [
-        { id: 'pet', label: 'Pet', icon: 'pet' },
-        { id: 'treat', label: 'Treat', icon: 'treat' },
-        ...(mine ? [{ id: 'medicine', label: 'Medicine', icon: 'medicine' }, { id: 'rename', label: 'Rename', icon: 'rename' }] : []),
+        ...(mine ? [{ id: 'rename', label: 'Rename', icon: 'rename' }] : []),
         { id: 'close', label: 'Close', icon: 'close' },
       ]
       : [{ id: 'close', label: 'Close', icon: 'close' }];
@@ -428,6 +432,139 @@ export class CageScene {
     }
     this.refreshCards(true);
     if (e && this.selectedId === rec.id) this.showPanel(e);
+  }
+
+  // ---------------------------------------------------------------- put down after petting
+  // The camera looks straight down into the cage, the hamster hangs under the pointer; click to
+  // lower it gently onto that spot. Shaking the mouse fast flings it instead.
+  startPutDown(e) {
+    const b = this.cage.getBounds();
+    if (!e.grab || e.grab() === false) return;
+    this.putDown = {
+      e, saved: { yaw: this.orbit.yaw, pitch: this.orbit.pitch, dist: this.orbit.dist },
+      target: new THREE.Vector3((b.minX + b.maxX) / 2, b.topY + 0.4, (b.minZ + b.maxZ) / 2),
+      samples: [], lowering: false, t0: performance.now() / 1000,
+    };
+    e.position.copy(this.putDown.target).addScaledVector(new THREE.Vector3(0, 1, 0), -e.radius);
+    e.holdAt(this.putDown.target);
+    this.orbit.yaw = 0; this.orbit.pitch = 1.5;
+    this.orbit.dist = Math.max(12, Math.max(b.maxX - b.minX, (b.maxZ - b.minZ) * getAspect()) * 1.05);
+    this.hand.cancel();
+    ui.setToolbar([], () => {});
+    ui.hint('Move to choose a spot, click to set it down gently. (Shake it fast to throw it!)');
+  }
+
+  movePutDown(p) {
+    const P = this.putDown;
+    if (!P || P.lowering) return;
+    const b = this.cage.getBounds();
+    const hit = pointOnDragPlane(this.camera, p.ndcX, p.ndcY, b.topY + 0.4, new THREE.Vector3());
+    hit.x = THREE.MathUtils.clamp(hit.x, b.minX + 0.6, b.maxX - 0.6);
+    hit.z = THREE.MathUtils.clamp(hit.z, b.minZ + 0.6, b.maxZ - 0.6);
+    P.target.copy(hit);
+    P.e.holdAt(P.target);
+    // shaking: screen speed over the last 120 ms
+    const t = p.time ?? performance.now() / 1000;
+    P.samples.push({ t, x: p.x, y: p.y, w: hit.clone() });
+    while (P.samples.length > 2 && t - P.samples[0].t > 0.12) P.samples.shift();
+    const a = P.samples[0], dt = t - a.t;
+    if (dt > 0.06 && P.samples.length >= 4 && t - P.t0 > 0.4) {
+      const H = Math.max(300, window.innerHeight);
+      const speed = Math.hypot(p.x - a.x, p.y - a.y) / H / dt;      // screen heights per second
+      if (speed > 3.2) {
+        const v = hit.clone().sub(a.w).divideScalar(dt);
+        this.endPutDown();
+        shapeThrow(v);
+        P.e.release(v);
+        sfx('whoosh', { volume: 0.8, rate: 1.1 });
+        this.onThrow(P.e, v);
+      }
+    }
+  }
+
+  setDownHere() {
+    const P = this.putDown;
+    if (!P || P.lowering) return;
+    P.lowering = true;
+    const sup = this.world.supportBelow(P.target.x, P.target.y, P.target.z);
+    const floor = (sup ? sup.y : this.cage.getBounds().floorY) + P.e.radius;
+    // the hand's lowering helper sets it down slowly, then lets go
+    this.hand.lowering = { entity: P.e, at: P.target.clone(), y0: floor, speed: 2.2, onDone: () => this.endPutDown() };
+    ui.hint(null);
+  }
+
+  updatePutDown() {
+    const P = this.putDown;
+    if (P && !P.lowering && P.e.state === 'held') P.e.holdAt(P.target);
+    if (P && P.e.state !== 'held' && !P.lowering) this.endPutDown();
+  }
+
+  endPutDown() {
+    const P = this.putDown;
+    if (!P) return;
+    this.putDown = null;
+    Object.assign(this.orbit, P.saved);
+    ui.hint(null);
+    this.setTool('hand');
+  }
+
+  // ---------------------------------------------------------------- petting in the cage
+  // Drag across a hamster (without lifting it): stroke head → tail at a calm speed = good.
+  strokeInCage(e, p, over) {
+    const rec = e.record;
+    if (!rec.alive || e.state !== 'ground') return;
+    const t = p.time ?? performance.now() / 1000;
+    let s = this.stroke;
+    if (!s || s.id !== rec.id) s = this.stroke = { id: rec.id, seg: null, last: null, good: 0, bad: 0, heartT: 0, rubT: 0 };
+    if (!over) { s.seg = null; s.last = { x: p.x, y: p.y, t }; return; }
+    if (!s.seg) s.seg = { x: p.x, y: p.y, t, len: 0 };
+    else if (s.last) s.seg.len += Math.hypot(p.x - s.last.x, p.y - s.last.y);
+    s.last = { x: p.x, y: p.y, t };
+    const H = Math.max(200, window.innerHeight);
+    // the hamster's head → tail on screen; a stroke is judged once it covered ~half its length
+    const fwd = new THREE.Vector3(Math.sin(e.heading), 0, Math.cos(e.heading)).multiplyScalar(e.radius * 0.8);
+    const up = e.position.clone().addScaledVector(new THREE.Vector3(0, 1, 0), e.height * 0.7);
+    const a = toScreen(up.clone().add(fwd), this.camera), b = toScreen(up.clone().sub(fwd), this.camera);
+    const hl = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    if (s.seg.len < Math.max(10, Math.min(H * 0.05, hl * 0.5))) return;
+    const seg = s.seg; s.seg = { x: p.x, y: p.y, t, len: 0 };
+    const dx = p.x - seg.x, dy = p.y - seg.y, len = Math.hypot(dx, dy) || 1;
+    // speed relative to the hamster's size on screen (body lengths / s)
+    const speedH = seg.len / Math.max(hl * 6, H * 0.12) / Math.max(0.016, t - seg.t);
+    const dot = (dx * (b.x - a.x) + dy * (b.y - a.y)) / (len * hl);
+    let q = 0;
+    if (speedH > 2.4) q = -0.6;                                     // too fast / rough
+    else if (dot > 0.5) q = (0.45 + 0.55 * Math.min(1, (dot - 0.5) / 0.5)) * (speedH < 0.1 ? 0.4 : 1);
+    else if (dot < -0.35) q = -0.35 - 0.5 * Math.min(1, (-dot - 0.35) / 0.65);   // against the fur
+    else return;                                                    // sideways: nothing
+    const res = sim.petStroke(rec, q) || {};
+    const head = e.headPos(new THREE.Vector3());
+    const good = q > 0 && !res.annoyed;
+    e.pettedInPlace(good);
+    if (good) {
+      s.good++;
+      if (t - s.heartT > 0.3) { s.heartT = t; this.fx.hearts(head.clone(), 2); }
+      if (t - s.rubT > 0.15) { s.rubT = t; sfx('pet_rub', { rate: 0.9 + Math.random() * 0.2 }); }
+      if (Math.random() < 0.3) sfx('squeak_happy', { rate: 1.25 + Math.random() * 0.35, volume: 0.6 });
+    } else {
+      s.bad++;
+      this.fx.anger(head.clone());
+      sfx('squeak_angry', { rate: 0.95 + Math.random() * 0.25 });
+    }
+    if (res.money > 0) { this.popMoney(e, res.money); sfx('coin', { volume: 0.6 }); }
+    if (res.bite) {
+      sfx('bite');
+      const sp = toScreen(head, this.camera);
+      ui.floatText(sp.x, sp.y - 20, 'Ouch!', '#ff5050');
+    }
+    if (res.zap) e.zapNow();
+  }
+
+  endStrokeInCage(e) {
+    const s = this.stroke; this.stroke = null;
+    if (!s || !e) return;
+    if (e.record.owner !== 'player' && (s.good || s.bad)) this.onFriendHamsterPetted(e.record, { good: s.good, bad: s.bad });
+    this.refreshCards(true);
   }
 
   // ---------------------------------------------------------------- interaction callbacks
@@ -550,6 +687,7 @@ export class CageScene {
     }
     for (const [id, t] of Object.entries(TREATS)) if ((inv.treats?.[id] || 0) > 0) slots.push({ id, kind: 'treat', icon: t.icon || 'treat', label: `${t.name} — throw it into the cage!`, count: inv.treats[id] });
     for (const [id, m] of Object.entries(MEDICINE)) if ((inv.medicine?.[id] || 0) > 0) slots.push({ id, kind: 'medicine', icon: m.icon || 'medicine', label: `${m.name} — drop it on a hamster`, count: inv.medicine[id] });
+    if (this.isHome) for (const [type, n] of Object.entries(inv.items || {})) if (n > 0) slots.push({ id: 'item:' + type, type, kind: 'item', icon: ITEMS[type]?.icon || type, label: `${ITEMS[type]?.name || type} — click to place it in the cage`, count: n });
     const key = JSON.stringify(slots.map((x) => [x.id, x.count]));
     if (key === this.invKey) return;
     this.invKey = key;
@@ -565,6 +703,7 @@ export class CageScene {
   startCarry(slot, ev) {
     if (this.carry || slot.count === 0 || ui.isModalOpen?.()) return;
     ev.preventDefault?.();
+    if (slot.kind === 'item') return this.placeFromStorage(slot.type);
     if (this.build?.mode === 'placing') this.cancelPlacing();
     sfx('ui_click');
     const carry = new Carry({ camera: this.camera, getDragHeight: () => this.cage.getBounds().topY + 1.2 });
@@ -577,8 +716,8 @@ export class CageScene {
     let overUI = true;
     const move = (e) => {
       overUI = !!(e.target?.closest?.('#ui-root') && e.target !== canvas);
-      ui.dragGhost(overUI ? slot.icon : null, e.clientX, e.clientY);
-      carry.object3D.visible = !overUI;
+      ui.dragGhost(slot.icon, e.clientX, e.clientY);
+      carry.object3D.visible = false;
       carry.move(this.toP(e));
     };
     const up = (e) => {
@@ -754,9 +893,11 @@ export class CageScene {
     this.syncBowlBottle();
     this.refreshColliders();
     saveGame();
-    this.build = { mode: 'idle' };
-    this.setTool('build');
-    ui.hint('Placed! Tap another item to change it, or press Build again to finish.');
+    this.build = null;
+    this.setTool('hand');
+    this.refreshInventory();
+    ui.hint('Placed! Right-click an item to move, turn or store it.');
+    setTimeout(() => ui.hint(null), 2500);
   }
 
   cancelPlacing() {
@@ -769,8 +910,8 @@ export class CageScene {
         this.cage.addItem(B.item, rec.x, rec.z, rec.rot || 0);
       }
     }
-    this.build = { mode: 'idle' };
-    this.setTool('build');
+    this.build = null;
+    this.setTool('hand');
     ui.hint(null);
   }
 
@@ -780,22 +921,35 @@ export class CageScene {
     ui.hint(null);
   }
 
+  /** A stored item from the inventory: place it (same as the old Build list). */
+  placeFromStorage(type) {
+    if (!this.isHome || this.build?.mode === 'placing') return;
+    const max = CAGES[this.cageState.tier]?.maxItems ?? 8;
+    if (this.cageState.items.length >= max) {
+      sfx('ui_error');
+      ui.toast('The cage is full! Upgrade to a bigger cage in the Shop.', 'bad');
+      return;
+    }
+    this.hand.cancel();
+    ui.hideHamsterPanel();
+    ui.toggleInventory?.(false);
+    this.startPlacing({ type, isNew: true });
+  }
+
+  /** Right-click on a cage item: small menu right there (move / rotate / store). */
   async onBuildTap(p) {
+    if (!this.isHome) return;
     const hitItem = this.pickItem(p);
     if (!hitItem) return;
     const rec = this.cageState.items.find((i) => i.uid === hitItem.uid);
     if (!rec) return;
     sfx('ui_open');
     const essential = rec.type === 'food_bowl' || rec.type === 'water_bottle';
-    const choice = await ui.openList({
-      title: ITEMS[rec.type]?.name || rec.type,
-      items: [
-        { id: 'move', label: 'Move', icon: 'move' },
-        { id: 'rotate', label: 'Rotate', icon: 'rotate' },
-        { id: 'store', label: 'Put in storage', icon: 'trash', disabled: essential, desc: essential ? 'Your hamsters need this!' : '' },
-      ],
-      cancelLabel: 'Back',
-    });
+    const choice = await ui.contextMenu(p.x, p.y, [
+      { id: 'move', label: 'Move', icon: 'move' },
+      { id: 'rotate', label: 'Rotate', icon: 'rotate' },
+      { id: 'store', label: 'Store', icon: 'trash', disabled: essential, desc: essential ? 'Your hamsters need this!' : '' },
+    ], ITEMS[rec.type]?.name || rec.type);
     if (!choice) return;
     if (choice === 'move') this.startPlacing({ type: rec.type, isNew: false, uid: rec.uid });
     if (choice === 'rotate') {
@@ -813,6 +967,7 @@ export class CageScene {
       state.inventory.items[rec.type] = (state.inventory.items[rec.type] || 0) + 1;
       sfx('remove');
       this.refreshColliders();
+      this.refreshInventory();
       saveGame();
     }
   }
@@ -859,6 +1014,13 @@ export class CageScene {
   // ---------------------------------------------------------------- input
   pointerDown(p) {
     this.downP = { ...p };
+    ui.closeContextMenu?.();
+    if (this.putDown) { this.setDownHere(); return; }
+    if (this.build?.mode === 'placing') {
+      if (p.button === 2) { this.build.rot += Math.PI / 2; sfx('ui_click'); this.positionGhost(this.build.lastX, this.build.lastZ); this.rightDown = true; }
+      return;
+    }
+    if (p.button === 2) { this.rightDown = true; this.onBuildTap(p); return; }
     if (this.tool === 'build') {
       if (this.build?.mode === 'placing') return;
       this.orbit.dragging = true;
@@ -873,6 +1035,7 @@ export class CageScene {
   }
 
   pointerMove(p) {
+    if (this.putDown) { this.movePutDown(p); return; }
     if (this.build?.mode === 'placing') {
       const fp = this.floorPoint(p);
       if (fp) this.positionGhost(fp.x, fp.z);
@@ -889,6 +1052,8 @@ export class CageScene {
   }
 
   pointerUp(p) {
+    if (this.rightDown) { this.rightDown = false; return; }
+    if (this.putDown) return;
     const wasTap = this.downP && Math.hypot(p.x - this.downP.x, p.y - this.downP.y) < 8 && p.time - this.downP.time < 0.35;
     if (this.build?.mode === 'placing') {
       const fp = this.floorPoint(p);
@@ -911,7 +1076,43 @@ export class CageScene {
   }
 
   wheel(dy) {
-    this.orbit.dist = THREE.MathUtils.clamp(this.orbit.dist + dy * 0.01, 6, 26);
+    if (this.putDown) return;
+    this.orbit.dist = THREE.MathUtils.clamp(this.orbit.dist + dy * 0.01, 5, 30);
+  }
+
+  keyDown(e) {
+    const k = (e.key || '').toLowerCase();
+    if (k === 'tab') { if (!this.putDown && this.build?.mode !== 'placing') ui.toggleInventory?.(); return; }
+    if (k === 'f') { this.focusCamera(); return; }
+    if (k === 'escape' && this.build?.mode === 'placing') { this.cancelPlacing(); return; }
+    if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'q', 'e'].includes(k)) this.keys.add(k);
+  }
+  keyUp(e) {
+    if (e.blur) { this.keys.clear(); return; }
+    this.keys.delete((e.key || '').toLowerCase());
+  }
+
+  /** F: back to the default view of the cage. */
+  focusCamera() {
+    this.pan.set(0, 0, 0);
+    this.selectedFollow = false;
+    if (this.camHome) Object.assign(this.orbit, this.camHome);
+  }
+
+  /** WASD / arrows: move the camera over the floor; Q / E: turn. */
+  moveCamera(dt) {
+    if (!this.keys.size || this.putDown) return;
+    const o = this.orbit, k = this.keys;
+    const f = (k.has('w') || k.has('arrowup') ? 1 : 0) - (k.has('s') || k.has('arrowdown') ? 1 : 0);
+    const r = (k.has('d') || k.has('arrowright') ? 1 : 0) - (k.has('a') || k.has('arrowleft') ? 1 : 0);
+    const sp = 5 + o.dist * 0.45;
+    // forward = away from the camera, along the floor
+    this.pan.x += (-Math.sin(o.yaw) * f + Math.cos(o.yaw) * r) * sp * dt;
+    this.pan.z += (-Math.cos(o.yaw) * f - Math.sin(o.yaw) * r) * sp * dt;
+    this.pan.x = THREE.MathUtils.clamp(this.pan.x, -14, 14);
+    this.pan.z = THREE.MathUtils.clamp(this.pan.z, -10, 10);
+    if (k.has('q')) o.yaw += dt * 1.4;
+    if (k.has('e')) o.yaw -= dt * 1.4;
   }
 
   updateCamera(dt = 0) {
@@ -919,13 +1120,14 @@ export class CageScene {
     // follow a selected hamster that left the cage, otherwise look at the cage
     const fe = this.entities.find((x) => x.record.id === this.selectedId);
     const b = this.cage.getBounds();
-    const goal = TMP.copy(this.cageTarget);
-    if (fe && (fe.position.x < b.minX - 0.5 || fe.position.x > b.maxX + 0.5 || fe.position.z < b.minZ - 0.5 || fe.position.z > b.maxZ + 0.5 || fe.position.y < b.floorY - 1)) {
+    const goal = TMP.copy(this.cageTarget).add(this.pan);
+    if (this.putDown) goal.copy(this.cageTarget).setY(b.floorY);
+    else if (fe && fe.state !== 'held' && !this.hand?.held && (fe.position.x < b.minX - 0.5 || fe.position.x > b.maxX + 0.5 || fe.position.z < b.minZ - 0.5 || fe.position.z > b.maxZ + 0.5 || fe.position.y < b.floorY - 1)) {
       goal.copy(fe.position); goal.y += 1.2;
     }
-    if (dt) o.target.lerp(goal, 1 - Math.exp(-dt * 3));
-    o.yaw = THREE.MathUtils.clamp(o.yaw, -1.25, 1.25);
-    o.pitch = THREE.MathUtils.clamp(o.pitch, 0.18, 1.2);
+    if (dt) o.target.lerp(goal, 1 - Math.exp(-dt * (this.putDown ? 5 : 4)));
+    o.yaw = THREE.MathUtils.clamp(o.yaw, -2.4, 2.4);
+    o.pitch = THREE.MathUtils.clamp(o.pitch, 0.12, this.putDown ? 1.53 : 1.35);
     const r = o.dist;
     this.camera.position.set(
       o.target.x + Math.sin(o.yaw) * Math.cos(o.pitch) * r,
@@ -988,6 +1190,8 @@ export class CageScene {
     const hour = state.clock.minutes / 60;
     this.room.setTimeOfDay?.(hour);
     this.room.update?.(dt);
+    this.moveCamera(dt);
+    this.updatePutDown(dt);
     this.updateCamera(dt);
 
     this.world.step(dt);
@@ -1063,7 +1267,7 @@ export class CageScene {
     await ui.speech('Mom', 'This is your hamster cage! Keep the food bowl and water bottle full, and keep it clean.');
     await ui.speech('Mom', 'Tap a hamster to check on it or to pet it. Good petting earns you pocket money!');
     await ui.speech('Mom', '...and DON\'T grab them and throw them around. I mean it.');
-    ui.hint('Tip: drag a hamster to pick it up. What you do then is up to you...');
+    ui.hint('Tip: stroke a hamster head to tail to pet it. Hold the button still on it to pick it up. What you do then is up to you...');
     setTimeout(() => ui.hint(null), 5000);
   }
 }

@@ -6,8 +6,10 @@ const [T, H, I, CG, R, TR, HN, FXM, CM] = await Promise.all([
   load('../js/gfx/textures.js'), load('../js/gfx/hamster.js'), load('../js/gfx/items.js'), load('../js/gfx/cage.js'),
   load('../js/gfx/room.js'), load('../js/gfx/travel.js'), load('../js/gfx/hands.js'), load('../js/gfx/fx.js'), load('../js/gfx/common.js'),
 ]);
+await I.preloadItemModels?.();
+await CG.preloadCageModels?.();
 
-const BREEDS = ['golden', 'black', 'panda', 'white', 'cream', 'dwarf_grey', 'roborovski', 'teddy'];
+const BREEDS =['golden', 'black', 'panda', 'white', 'cream', 'dwarf_grey', 'roborovski', 'teddy'];
 const ANIMS = ['idle', 'walk', 'run', 'sniff', 'eat', 'drink', 'sleep', 'groom', 'wheel', 'held', 'struggle', 'fly', 'tumble',
   'dazed', 'hurt', 'happy', 'scared', 'angry', 'play', 'dead', 'sit', 'stand', 'climb', 'angry_zap'];
 const EXPRS = ['normal', 'happy', 'sad', 'hurt', 'dead', 'sleep', 'angry', 'scared'];

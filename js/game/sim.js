@@ -140,7 +140,7 @@ export function tickHamster(h, dtMinutes, ctx = {}) {
   h.energy = clamp(h.energy + (h.asleep ? T.energySleepPerHour : -T.energyAwakePerHour) * hrs);
   h.annoy = clamp((h.annoy || 0) - 2 * dtMinutes);
   h.fear = clamp((h.fear || 0) - 2.5 * dtMinutes);
-  h.petSatiety = clamp((h.petSatiety || 0) - 0.25 * dtMinutes);
+  h.petSatiety = clamp((h.petSatiety || 0) - 0.7 * dtMinutes);   // cuddle "fullness" wears off in about a minute
 
   // happiness drifts toward a target set by living conditions; play, petting and treats push it above
   const target = happinessTarget(h, dirt, comfort);

@@ -237,6 +237,14 @@ export class HamsterEntity {
       return;
     }
 
+    // being petted in place: stand still and enjoy it (or not)
+    if (this.petT > 0 && !this.zapping) {
+      this.petT -= dt;
+      this.velocity.set(0, 0, 0); this.curSpeed = 0;
+      this._anim(this.petAnim || 'happy'); this._expr('normal');
+      return;
+    }
+
     let region = this._defaultRegion(this.support);
     const custom = safe(envBase, 'getRegion', this, region);
     if (custom) region = { ...region, ...custom };
@@ -496,6 +504,23 @@ export class HamsterEntity {
   }
 
   holdAt(v) { this.holdTarget.copy(v); }
+
+  /** Petted in place (not lifted): pause and play a reaction for a moment. */
+  pettedInPlace(good) {
+    if (this.state !== 'ground') return;
+    if (this.currentUse) this._leaveUse();
+    this.petT = good ? 1.0 : 0.8;
+    this.petAnim = good ? 'happy' : 'angry';
+  }
+  /** Stand still for `t` seconds (the player pressed on it and may pick it up). */
+  freeze(t) {
+    if (this.state !== 'ground' || this.zapping) return;
+    if (this.currentUse) this._leaveUse();
+    if (!(this.petT > 0)) this.petAnim = 'idle';
+    this.petT = Math.max(this.petT || 0, t);
+  }
+  /** Annoyed past its limit by petting: the angry 3-beat zap. */
+  zapNow() { if (this.state === 'ground' && !this.zapping) { this.petT = 0; this._startZap(); } }
 
   _updateHeld(dt) {
     this.heldT += dt;

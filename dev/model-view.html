@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>model view</title>
+<style>html,body{margin:0;background:#e8e0d4;font:12px monospace}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three": "../lib/three.module.min.js", "three/addons/": "../lib/addons/"}}</script>
+</head><body>
+<!--
+  Preview Blockbench exports with the game's lighting, next to a golden hamster for scale.
+  ?m=items/wheel            one model (path under assets/models/, no .glb), 4 views
+  ?m=items/wheel,items/ball several models, one row each
+  &item=1                   build it through createItem() (the in-game path, needs manifest.json)
+  &cage=0..3                show a cage tier through createCage()
+-->
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { createHamsterModel } from '../js/gfx/hamster.js';
+import { createItem, preloadItemModels } from '../js/gfx/items.js';
+import * as CG from '../js/gfx/cage.js';
+import { preloadModels, getModel } from '../js/gfx/models.js';
+
+const q = new URLSearchParams(location.search);
+const names = (q.get('m') || '').split(',').filter(Boolean);
+const viaItem = q.has('item'), cageTier = q.get('cage');
+await preloadItemModels(); await CG.preloadCageModels?.();
+if (!viaItem) await preloadModels(names.map((n) => n)).catch(() => {});
+
+// load directly (bypasses the manifest) so a fresh export can be checked before it is listed
+const loader = new GLTFLoader();
+async function direct(n) {
+  const m = getModel(n); if (m) return m;
+  try {
+    const buf = await (await fetch('../assets/models/' + n + '.glb', { cache: 'no-store' })).arrayBuffer();
+    const g = await loader.parseAsync(buf, '');
+    g.scene.traverse((o) => { if (o.isMesh && o.material.map) { const t = o.material.map; t.magFilter = t.minFilter = THREE.NearestFilter; t.generateMipmaps = false; const gl = /glass/i.test(o.name) || /glass/i.test(o.parent?.name || ''); o.material = new THREE.MeshLambertMaterial({ map: t, alphaTest: gl ? 0 : 0.5, side: THREE.DoubleSide, transparent: gl, opacity: gl ? 0.45 : 1, depthWrite: !gl }); } });
+    return g.scene;
+  } catch (e) { document.body.insertAdjacentText('afterbegin', 'could not load ' + n + ' '); return null; }
+}
+
+const rows = cageTier != null ? ['cage'] : names;
+const VW = 320, VH = 240, COLS = 4;
+const r = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+r.setSize(VW * COLS, VH * rows.length); r.outputColorSpace = THREE.SRGBColorSpace; r.setScissorTest(true);
+document.body.appendChild(r.domElement);
+const scenes = [];
+for (const n of rows) {
+  const s = new THREE.Scene(); s.background = new THREE.Color(0xe8e0d4);
+  s.add(new THREE.HemisphereLight(0xffffff, 0x8a7a66, 1.5));
+  const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(3, 8, 5); s.add(sun);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshLambertMaterial({ color: 0xd8d2c8 })); floor.rotation.x = -Math.PI / 2; s.add(floor);
+  let obj;
+  if (n === 'cage') { const c = CG.createCage({ tier: +cageTier }); obj = c.object3D; }
+  else if (viaItem) obj = createItem(n.replace(/^items\//, '')).object3D;
+  else obj = await direct(n);
+  if (obj) s.add(obj);
+  const box = obj ? new THREE.Box3().setFromObject(obj) : new THREE.Box3(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 1, 1));
+  const size = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
+  // golden hamster for scale, beside the model
+  const h = createHamsterModel({ breed: 'golden', size: 1, seed: 3 });
+  h.object3D.position.set(box.max.x + 0.7, 0, c.z); h.object3D.rotation.y = -Math.PI / 2; s.add(h.object3D);
+  const rad = Math.max(size.x + 1.5, size.y, size.z) * 0.9 + 0.8;
+  scenes.push({ s, c, rad });
+}
+const cam = new THREE.PerspectiveCamera(35, VW / VH, 0.05, 200);
+const VIEWS = [[0.0, 0.35], [0.7, 0.45], [Math.PI, 0.35], [-1.57, 0.9]];   // front, 3/4, back, top-side
+scenes.forEach(({ s, c, rad }, i) => {
+  VIEWS.forEach(([yaw, pitch], j) => {
+    const d = rad * 2.1;
+    cam.position.set(c.x + Math.sin(yaw) * Math.cos(pitch) * d, c.y + Math.sin(pitch) * d, c.z + Math.cos(yaw) * Math.cos(pitch) * d);
+    cam.lookAt(c);
+    const y = (rows.length - 1 - i) * VH;
+    r.setViewport(j * VW, y, VW, VH); r.setScissor(j * VW, y, VW, VH);
+    r.render(s, cam);
+  });
+});
+document.title = 'model view ready';
+</script>
+</body></html>

@@ -71,7 +71,7 @@ export class TravelScene {
   // ------------------------------------------------------------ Scene interface
   enter() {
     const friend = data.FRIENDS?.[this.friendId];
-    this.duration = this.direction === 'home' ? 20 : (friend?.travelSeconds || 30);
+    this.duration = this.direction === 'home' ? 10 : (friend?.travelSeconds || 15);
     this.elapsed = 0;
     this.arrived = false;
     this.result = { lost: [], hurt: [] };

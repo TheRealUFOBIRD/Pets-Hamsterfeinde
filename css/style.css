@@ -471,11 +471,16 @@ canvas#game {
   animation: riseIn 0.5s var(--spring) both;
 }
 .inv-toggle {
-  flex: none; width: 1.9em; height: 2.6em; min-height: 0; padding: 0; border-radius: 0.6em;
-  font-size: 1em;
+  flex: none; height: 2.4em; min-height: 0; padding: 0 0.6em; border-radius: 0.6em;
+  font-size: 0.9em; display: flex; align-items: center; gap: 0.4em;
 }
-.inv-toggle .chev { display: block; font-weight: 700; transition: transform 0.3s var(--spring); }
-.inv.collapsed .inv-toggle .chev { transform: rotate(180deg); }
+.inv-toggle .key { font-size: 0.75em; font-weight: 700; padding: 0.1em 0.4em; border-radius: 0.35em; background: rgba(0,0,0,0.18); }
+.inv:not(.collapsed) .inv-toggle .t { display: none; }
+/* right-click menu on cage items */
+.ctx-menu { position: absolute; z-index: 60; display: flex; flex-direction: column; gap: 0.35em; padding: 0.5em; pointer-events: auto; min-width: 9em; }
+.ctx-title { font-weight: 700; font-size: 0.85em; color: var(--frame-d); padding: 0 0.2em 0.15em; }
+.ctx-btn { justify-content: flex-start; }
+.ctx-btn.disabled { opacity: 0.45; }
 .inv-slots {
   display: flex; gap: 0.4em; padding: 0.45em 0.35em 0.2em;
   overflow-x: auto; overflow-y: hidden; scrollbar-width: thin;
