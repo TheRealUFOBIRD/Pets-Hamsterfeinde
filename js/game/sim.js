@@ -3,7 +3,7 @@
 import { bus } from '../core/events.js';
 import { state, saveGame, makeHamster, uid, absMinutes } from './state.js';
 import { addMoney, canAfford } from './economy.js';
-import { BREEDS, FOODS, TREATS, MEDICINE, ITEMS, CAGES, FLOORS, FRIENDS, TUNING as T } from './data.js';
+import { BREEDS, FOODS, DRINKS, TOOLS, TREATS, MEDICINE, ITEMS, CAGES, FLOORS, FRIENDS, TUNING as T } from './data.js';
 
 const clamp = (v, a = 0, b = 100) => (v < a ? a : v > b ? b : v);
 const clamp01 = (v) => clamp(v, 0, 1);
@@ -293,12 +293,34 @@ export function feedBowl(foodId) {
 export function refillWater() {
   const c = state.cage;
   if (c.water >= 0.95) return { ok: false, msg: 'The bottle is already full.', money: 0 };
+  const inv = (state.inventory.drinks ||= {});
+  if (!(inv.water > 0)) return { ok: false, msg: 'You have no water left. Buy some in the shop!', money: 0 };
+  inv.water--;
   const wasEmpty = c.water < 0.2;
   c.water = 1;
   let money = 0;
   if (wasEmpty) money = Math.min(4, homeHamsters().filter((h) => h.thirst < 50).length);
   if (money) addMoney(money, 'water');
   return { ok: true, msg: 'Fresh water! Slurp slurp.', money };
+}
+
+/** Brush scrubbing: removes up to `amount` dirt. Returns what was removed. */
+export function scrub(amount) {
+  const c = state.cage;
+  const took = Math.min(c.dirt, Math.max(0, amount));
+  c.dirt -= took;
+  for (const h of homeHamsters()) h.happiness = clamp(h.happiness + 10 * took);
+  return took;
+}
+/** One brush session ended: it used up one cleaning if it removed any real dirt; pays for big cleanups. */
+export function finishScrub(removed, stars = 0) {
+  if (removed < 0.03) return { used: false, reward: 0 };
+  const inv = (state.inventory.tools ||= {});
+  inv.brush = Math.max(0, (inv.brush || 0) - 1);
+  // big cleanups pay a little; a fast, complete one pays extra per star
+  const reward = (removed >= 0.25 ? Math.round(removed * 6) : 0) + stars * 2;
+  if (reward) addMoney(reward, 'clean');
+  return { used: true, reward, left: inv.brush };
 }
 
 export function cleanCage() {
@@ -337,7 +359,7 @@ export function giveTreat(h, treatId) {
   if (!t) return { ok: false, msg: 'Unknown treat.', money: 0 };
   if (!h?.alive) return { ok: false, msg: 'It is too late for treats...', money: 0 };
   if (!(state.inventory.treats[treatId] > 0)) return { ok: false, msg: `No ${t.name}s left.`, money: 0 };
-  if (h.hunger >= 99 && h.happiness >= 99) return { ok: false, msg: `${h.name} is completely stuffed.`, money: 0 };
+  if (h.hunger >= 85) return { ok: false, msg: `${h.name} isn't hungry right now.`, money: 0 };
   state.inventory.treats[treatId]--;
   h.asleep = false;
   const r = eatTreat(h, treatId);
@@ -509,6 +531,18 @@ export function buy(kind, id) {
       const f = FOODS[id]; if (!f) return fail('Unknown food.');
       price = f.price; apply = () => { state.inventory.food[id] = (state.inventory.food[id] || 0) + f.portions; };
       okMsg = `Bought ${f.name} (${f.portions} bowls).`;
+      break;
+    }
+    case 'drink': {
+      const d = DRINKS[id]; if (!d) return fail('Unknown drink.');
+      price = d.price; apply = () => { const inv = (state.inventory.drinks ||= {}); inv[id] = (inv[id] || 0) + d.portions; };
+      okMsg = `Bought ${d.portions}x ${d.name}.`;
+      break;
+    }
+    case 'tool': {
+      const t = TOOLS[id]; if (!t) return fail('Unknown tool.');
+      price = t.price; apply = () => { const inv = (state.inventory.tools ||= {}); inv[id] = (inv[id] || 0) + t.portions; };
+      okMsg = `Bought a ${t.name} (${t.portions} cleanings).`;
       break;
     }
     case 'treat': {

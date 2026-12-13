@@ -60,11 +60,12 @@ function v3(v) { return v instanceof THREE.Vector3 ? v.clone() : new THREE.Vecto
 
 export class TravelScene {
   /** opts: { records, friendId, direction: 'there'|'home', onArrive({lost, hurt}), driverName? } */
-  constructor({ records = [], friendId = null, direction = 'there', onArrive, driverName = 'Driver' } = {}) {
+  constructor({ records = [], friendId = null, direction = 'there', onArrive, onCancel, driverName = 'Driver' } = {}) {
     this.records = records.filter(Boolean);
     this.friendId = friendId;
     this.direction = direction;
     this.onArrive = onArrive;
+    this.onCancel = onCancel;
     this.driverName = driverName;
   }
 
@@ -134,6 +135,11 @@ export class TravelScene {
     safe(ui, 'meter', 'trip', 'Trip', 0);
     safe(ui, 'hint', 'Grab & fling the hamsters around. Window button: roll it down...');
     this._makeButton();
+    // the hotbar only offers turning back (on the way there)
+    safe(ui, 'setInventory', null);
+    safe(ui, 'setControls', null);
+    safe(ui, 'setCageStatus', null);
+    safe(ui, 'setToolbar', this.direction === 'home' || !this.onCancel ? [] : [{ id: 'cancel', label: 'Turn back', icon: 'home' }], (id) => { if (id === 'cancel') this.cancelTrip(); });
     const fname = friend?.name || 'your friend';
     this._say(this.direction === 'home' ? 'Home we go. Try not to lose anyone.' : `Off to ${fname}'s! Buckle up.`, true);
   }
@@ -143,6 +149,7 @@ export class TravelScene {
     this.engine = this.wind = null;
     safe(ui, 'meter', 'trip', 'Trip', null);
     safe(ui, 'hint', null);
+    safe(ui, 'setToolbar', []);
     this.btn?.remove(); this.btn = null;
     for (const b of this.bubbles || []) b.remove();
     this.hand?.cancel();
@@ -276,18 +283,28 @@ export class TravelScene {
   pointerDown(p) {
     if (this.arrived) return false;
     if (this.hand.pointerDown(p)) return true;
-    // window hotspot
+    if (this._overWindow(p)) { this.toggleWindow(); return true; }
+    return false;
+  }
+  /** Is the pointer on the car window (click to open / close it)? */
+  _overWindow(p) {
+    if (!this.win || !this.camera) return false;
     const ray = new THREE.Raycaster();
     ray.setFromCamera(new THREE.Vector2(p.ndcX, p.ndcY), this.camera);
     const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(this.win.normal, this.win.center);
     const hit = new THREE.Vector3();
-    if (ray.ray.intersectPlane(plane, hit)) {
-      const rel = hit.sub(this.win.center);
-      if (Math.abs(rel.dot(this.win.u)) < this.win.width / 2 && Math.abs(rel.y) < this.win.height / 2) { this.toggleWindow(); return true; }
-    }
-    return false;
+    if (!ray.ray.intersectPlane(plane, hit)) return false;
+    const rel = hit.sub(this.win.center);
+    return Math.abs(rel.dot(this.win.u)) < this.win.width / 2 && Math.abs(rel.y) < this.win.height / 2;
   }
-  pointerMove(p) { this.hand?.pointerMove(p); }
+  cursor() {
+    if (this.arrived) return 'arrow';
+    return this.hand?.cursor() || (this.winHover ? 'point' : 'arrow');
+  }
+  pointerMove(p) {
+    this.hand?.pointerMove(p);
+    this.winHover = !this.arrived && !this.hand?.hover && !this.hand?.held && this._overWindow(p);
+  }
   pointerUp(p) { this.hand?.pointerUp(p); }
 
   // ------------------------------------------------------------ update
@@ -431,6 +448,16 @@ export class TravelScene {
   }
 
   _fxAt(name, pos) { const f = this.fx && this.fx[name]; if (typeof f === 'function') f.call(this.fx, pos.clone()); }
+
+  /** Turn the car around: back home, whatever happened on the way so far still counts. */
+  cancelTrip() {
+    if (this.arrived) return;
+    this.arrived = true;
+    this.hand.cancel();
+    safe(ui, 'meter', 'trip', 'Trip', null);
+    safe(audio, 'sfx', 'car_horn');
+    try { this.onCancel?.({ lost: [...this.result.lost], hurt: [...this.result.hurt] }); } catch (e) { console.error(e); }
+  }
 
   _arrive() {
     this.arrived = true;

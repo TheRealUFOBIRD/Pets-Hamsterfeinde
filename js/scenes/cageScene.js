@@ -19,8 +19,9 @@ import { HamsterBrain, resetBrainShared } from '../game/brain.js';
 import { state, saveGame, uid } from '../game/state.js';
 import * as sim from '../game/sim.js';
 import { addMoney } from '../game/economy.js';
-import { CAGES, FRIENDS, ITEMS, FOODS, TREATS, MEDICINE } from '../game/data.js';
+import { CAGES, FRIENDS, ITEMS, FOODS, DRINKS, TOOLS, TREATS, MEDICINE } from '../game/data.js';
 import { openShopFlow } from './shopFlow.js';
+import { CleaningGame, cleaningBlocked } from '../world/cleaningGame.js';
 
 const TMP = new THREE.Vector3();
 const RAY = new THREE.Raycaster();
@@ -51,6 +52,15 @@ export class CageScene {
   // ---------------------------------------------------------------- setup
   enter() {
     resetBrainShared();
+    ui.setControls?.([
+      { icon: 'mouse_l', text: 'Stroke: Pet' },
+      { icon: 'mouse_l', text: 'Hold: Lift & Throw' },
+      ...(this.isHome ? [{ icon: 'mouse_r', text: 'Item options' }] : []),
+      { keys: ['TAB'], text: 'Bag' },
+      { keys: ['W', 'A', 'S', 'D'], text: 'Move camera' },
+      { keys: ['Q', 'E'], text: 'Turn camera' },
+      { keys: ['F'], text: 'Recenter' },
+    ]);
     const roomStyle = this.isHome ? 'home' : (FRIENDS[this.owner]?.room || 'friend_lena');
     this.room = createRoom(roomStyle);
     this.scene.add(this.room.object3D);
@@ -115,6 +125,10 @@ export class CageScene {
   }
 
   exit() {
+    ui.setControls?.(null);
+    ui.setCageStatus?.(null);
+    if (this.cleaning) this.cleaning.finish(false);
+    ui.setBuildMode?.(null);
     this.endCarry?.();
     ui.setInventory(null);
     this.projectiles?.dispose?.();
@@ -211,6 +225,13 @@ export class CageScene {
     this.cage.object3D.updateMatrixWorld(true);
     this.world.setStatic([...this.room.colliders, ...this.cage.getColliders()]);
     this.usesCache = null;
+    // things resting on an item that was moved or stored must not float: wake them so they fall
+    for (const pr of this.projectiles?.list || []) {
+      const b = pr.body;
+      if (!b.sleeping && b.grounded) continue;
+      b.sleeping = false; b._sleepT = 0; b.grounded = false; b.groundCollider = null;
+      b.velocity.y = Math.min(b.velocity.y, -0.5);
+    }
   }
 
   syncBowlBottle() {
@@ -254,7 +275,6 @@ export class CageScene {
     if (this.isHome) {
       return [
         { id: 'hand', label: 'Hand', icon: 'hand', active: this.tool === 'hand' },
-        { id: 'clean', label: 'Clean', icon: 'clean', badge: this.cageState.dirt > 0.5 ? '!' : null },
         { id: 'shop', label: 'Shop', icon: 'shop' },
         { id: 'visit', label: 'Visit', icon: 'car' },
         { id: 'menu', label: 'Menu', icon: 'info' },
@@ -276,7 +296,7 @@ export class CageScene {
       case 'hand':
         this.exitBuild();
         this.setTool('hand');
-        ui.hint('Click a hamster to see it. Stroke it to pet it. Hold still on it to lift it up — and swing to throw! TAB: inventory. Right-click an item to move it.');
+        ui.hint('Click a hamster to see it. Stroke it to pet it, hold still on it to lift it.');
         setTimeout(() => ui.hint(null), 3500);
         break;
       case 'feed': return this.doFeed();
@@ -285,13 +305,6 @@ export class CageScene {
         ui.toast(r.msg, r.ok ? 'good' : 'bad');
         if (r.ok) sfx('drink');
         this.syncBowlBottle();
-        this.setTool(this.tool);
-        break;
-      }
-      case 'clean': {
-        const r = sim.cleanCage();
-        ui.toast(r.msg, r.ok ? 'good' : 'bad');
-        if (r.ok) { sfx('rustle'); this.cage.setDirt?.(this.cageState.dirt); this.fx.sparkle(this.orbit.target.clone()); }
         this.setTool(this.tool);
         break;
       }
@@ -438,30 +451,45 @@ export class CageScene {
   // The camera looks straight down into the cage, the hamster hangs under the pointer; click to
   // lower it gently onto that spot. Shaking the mouse fast flings it instead.
   startPutDown(e) {
+    if (this.putDown) return;
     const b = this.cage.getBounds();
+    this.hand.cancel();                     // before grabbing: cancel() lets go of whatever the hand had
     if (!e.grab || e.grab() === false) return;
     this.putDown = {
       e, saved: { yaw: this.orbit.yaw, pitch: this.orbit.pitch, dist: this.orbit.dist },
       target: new THREE.Vector3((b.minX + b.maxX) / 2, b.topY + 0.4, (b.minZ + b.maxZ) / 2),
       samples: [], lowering: false, t0: performance.now() / 1000,
+      speed: 1.1,                          // units per second: it sinks on its own, slowly
     };
     e.position.copy(this.putDown.target).addScaledVector(new THREE.Vector3(0, 1, 0), -e.radius);
     e.holdAt(this.putDown.target);
-    this.orbit.yaw = 0; this.orbit.pitch = 1.5;
-    this.orbit.dist = Math.max(12, Math.max(b.maxX - b.minX, (b.maxZ - b.minZ) * getAspect()) * 1.05);
-    this.hand.cancel();
+    // angled (not straight down) so you can see it sinking towards the floor
+    this.orbit.yaw = 0; this.orbit.pitch = 0.95;
+    this.orbit.dist = Math.max(13, Math.max(b.maxX - b.minX, (b.maxZ - b.minZ) * getAspect()) * 1.25);
     ui.setToolbar([], () => {});
-    ui.hint('Move to choose a spot, click to set it down gently. (Shake it fast to throw it!)');
+    ui.toggleInventory?.(false);
+    ui.hint(null);
+    ui.setBuildMode({
+      stripes: false,
+      controls: [
+        { icon: 'move', text: 'Steer' },
+        { icon: 'mouse_l', text: 'Lower faster' },
+        { icon: 'hand', text: 'Shake: Throw!' },
+      ],
+    });
   }
 
   movePutDown(p) {
     const P = this.putDown;
-    if (!P || P.lowering) return;
+    if (!P) return;
     const b = this.cage.getBounds();
-    const hit = pointOnDragPlane(this.camera, p.ndcX, p.ndcY, b.topY + 0.4, new THREE.Vector3());
+    // the landing spot is the floor point under the mouse; the hamster hangs straight above it
+    const hit = pointOnDragPlane(this.camera, p.ndcX, p.ndcY, b.floorY, new THREE.Vector3());
     hit.x = THREE.MathUtils.clamp(hit.x, b.minX + 0.6, b.maxX - 0.6);
     hit.z = THREE.MathUtils.clamp(hit.z, b.minZ + 0.6, b.maxZ - 0.6);
-    P.target.copy(hit);
+    hit.y = P.target.y;
+    // once it is low, it can't be pushed sideways into an item: it stays where it was
+    if (!this.blockedAt(hit.x, P.target.y - P.e.radius, hit.z, P.e.radius * 0.8)) P.target.copy(hit);
     P.e.holdAt(P.target);
     // shaking: screen speed over the last 120 ms
     const t = p.time ?? performance.now() / 1000;
@@ -482,29 +510,61 @@ export class CageScene {
     }
   }
 
+  /** Click while putting down: it goes down faster. */
   setDownHere() {
     const P = this.putDown;
-    if (!P || P.lowering) return;
-    P.lowering = true;
-    const sup = this.world.supportBelow(P.target.x, P.target.y, P.target.z);
-    const floor = (sup ? sup.y : this.cage.getBounds().floorY) + P.e.radius;
-    // the hand's lowering helper sets it down slowly, then lets go
-    this.hand.lowering = { entity: P.e, at: P.target.clone(), y0: floor, speed: 2.2, onDone: () => this.endPutDown() };
-    ui.hint(null);
+    if (P) P.speed = 3;
   }
 
-  updatePutDown() {
+  /** Is there an item box at (x, z) reaching above height y (for a body of radius r)? */
+  blockedAt(x, y, z, r) {
+    for (const box of this.world.boxes) {
+      if (box.src?.tag !== 'item') continue;
+      if (box.maxY <= y + 0.05) continue;
+      if (x > box.minX - r && x < box.maxX + r && z > box.minZ - r && z < box.maxZ + r) return true;
+    }
+    return false;
+  }
+
+  updatePutDown(dt = 0) {
     const P = this.putDown;
-    if (P && !P.lowering && P.e.state === 'held') P.e.holdAt(P.target);
-    if (P && P.e.state !== 'held' && !P.lowering) this.endPutDown();
+    if (!P) return;
+    if (P.e.state !== 'held') { this.endPutDown(); return; }
+    // sinks on its own onto whatever is below (floor or an item top) and is let go there
+    const r = P.e.radius;
+    const sup = this.world.supportBelow(P.target.x, P.target.y - r, P.target.z, r * 0.5);
+    const rest = (sup ? sup.y : this.cage.getBounds().floorY) + r;
+    P.target.y = Math.max(rest, P.target.y - P.speed * dt);
+    P.e.holdAt(P.target);
+    // a ring on the ground shows where it will land
+    const m = this.dropMarker();
+    m.visible = true; m.userData.arrow.visible = false; m.userData.ring.visible = m.userData.ringInk.visible = true;
+    m.position.set(P.target.x, rest - r + 0.02, P.target.z);
+    if (P.target.y <= rest + 0.01) {
+      P.e.release(new THREE.Vector3());
+      sfx('squeak_short', { rate: 1.1 });
+      this.endPutDown();
+    }
+  }
+
+  /** Safety net: a hamster marked as held that nothing holds any more is let go. */
+  releaseOrphans(dt) {
+    for (const e of this.entities) {
+      const owned = e === this.hand.held || e === this.hand.lowering?.entity || e === this.putDown?.e || e.record.id === this.pettingId;
+      if (e.state !== 'held' || owned) { e._orphanT = 0; continue; }
+      e._orphanT = (e._orphanT || 0) + dt;
+      if (e._orphanT > 0.5) { e._orphanT = 0; e.release(new THREE.Vector3()); }
+    }
   }
 
   endPutDown() {
     const P = this.putDown;
     if (!P) return;
     this.putDown = null;
+    if (this._marker) { this._marker.visible = false; this._marker.userData.arrow.visible = true; }
     Object.assign(this.orbit, P.saved);
     ui.hint(null);
+    ui.setBuildMode(null);
     this.setTool('hand');
   }
 
@@ -543,7 +603,11 @@ export class CageScene {
     e.pettedInPlace(good);
     if (good) {
       s.good++;
-      if (t - s.heartT > 0.3) { s.heartT = t; this.fx.hearts(head.clone(), 2); }
+      if (t - s.heartT > 0.3) {
+        s.heartT = t;
+        this.fx.coinBurst(e.getCenter(new THREE.Vector3()).add(new THREE.Vector3(0, 0.15, 0)), 6, 0.8);
+        sfx('coin', { rate: 1.1 + Math.random() * 0.4, volume: 0.5 });
+      }
       if (t - s.rubT > 0.15) { s.rubT = t; sfx('pet_rub', { rate: 0.9 + Math.random() * 0.2 }); }
       if (Math.random() < 0.3) sfx('squeak_happy', { rate: 1.25 + Math.random() * 0.35, volume: 0.6 });
     } else {
@@ -681,13 +745,15 @@ export class CageScene {
   refreshInventory() {
     const inv = state.inventory;
     const slots = [];
+    const add = (group, id, kind, def, count, how, extra = {}) => slots.push({ id, kind, group, icon: def?.icon || kind, name: def?.name || id, desc: def?.desc || '', how, label: `${def?.name || id} — ${how}`, count, ...extra });
     if (this.isHome) {
-      slots.push({ id: 'water', kind: 'water', icon: 'water', label: 'Fresh water — drag onto the bottle', count: null });
-      for (const [id, f] of Object.entries(FOODS)) if ((inv.food?.[id] || 0) > 0) slots.push({ id, kind: 'food', icon: f.icon || 'food', label: `${f.name} — drag into the bowl`, count: inv.food[id] });
+      for (const [id, f] of Object.entries(FOODS)) if ((inv.food?.[id] || 0) > 0) add('Food & water', id, 'food', f, inv.food[id], 'drag it into the food bowl');
+      for (const [id, d] of Object.entries(DRINKS)) if ((inv.drinks?.[id] || 0) > 0) add('Food & water', id, 'water', d, inv.drinks[id], 'drag it onto the water bottle');
+      for (const [id, t] of Object.entries(TOOLS)) if ((inv.tools?.[id] || 0) > 0) add('Cleaning', id, 'brush', t, inv.tools[id], 'click it to scrub a dirty cage');
     }
-    for (const [id, t] of Object.entries(TREATS)) if ((inv.treats?.[id] || 0) > 0) slots.push({ id, kind: 'treat', icon: t.icon || 'treat', label: `${t.name} — throw it into the cage!`, count: inv.treats[id] });
-    for (const [id, m] of Object.entries(MEDICINE)) if ((inv.medicine?.[id] || 0) > 0) slots.push({ id, kind: 'medicine', icon: m.icon || 'medicine', label: `${m.name} — drop it on a hamster`, count: inv.medicine[id] });
-    if (this.isHome) for (const [type, n] of Object.entries(inv.items || {})) if (n > 0) slots.push({ id: 'item:' + type, type, kind: 'item', icon: ITEMS[type]?.icon || type, label: `${ITEMS[type]?.name || type} — click to place it in the cage`, count: n });
+    for (const [id, t] of Object.entries(TREATS)) if ((inv.treats?.[id] || 0) > 0) add('Treats', id, 'treat', t, inv.treats[id], 'drop it in the cage (or throw it!)');
+    for (const [id, m] of Object.entries(MEDICINE)) if ((inv.medicine?.[id] || 0) > 0) add('Medicine', id, 'medicine', m, inv.medicine[id], 'drop it on a hamster');
+    if (this.isHome) for (const [type, n] of Object.entries(inv.items || {})) if (n > 0) add('Cage items', 'item:' + type, 'item', { ...ITEMS[type], icon: ITEMS[type]?.icon || type }, n, 'click to place it in the cage', { type });
     const key = JSON.stringify(slots.map((x) => [x.id, x.count]));
     if (key === this.invKey) return;
     this.invKey = key;
@@ -704,6 +770,7 @@ export class CageScene {
     if (this.carry || slot.count === 0 || ui.isModalOpen?.()) return;
     ev.preventDefault?.();
     if (slot.kind === 'item') return this.placeFromStorage(slot.type);
+    if (slot.kind === 'brush') return this.startCleaning();
     if (this.build?.mode === 'placing') this.cancelPlacing();
     sfx('ui_click');
     const carry = new Carry({ camera: this.camera, getDragHeight: () => this.cage.getBounds().topY + 1.2 });
@@ -718,9 +785,12 @@ export class CageScene {
       overUI = !!(e.target?.closest?.('#ui-root') && e.target !== canvas);
       ui.dragGhost(slot.icon, e.clientX, e.clientY);
       carry.object3D.visible = false;
-      carry.move(this.toP(e));
+      const p = this.toP(e);
+      carry.move(p);
+      this.updateDropMarker(overUI ? null : slot, p);
     };
     const up = (e) => {
+      this.updateDropMarker(null);
       this.endCarry();
       const p = this.toP(e);
       const res = carry.release(p);
@@ -728,6 +798,7 @@ export class CageScene {
       if (!overUI) this.dropCarried(slot, p, res, carry);
     };
     this.endCarry = () => {
+      this.updateDropMarker(null);
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', up);
@@ -738,6 +809,22 @@ export class CageScene {
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', up);
+  }
+
+  /** The cleaning mini game (brush from the bag, or the cage status badge). */
+  startCleaning() {
+    if (!this.isHome || this.cleaning || this.putDown || this.build?.mode === 'placing' || this.carry) return;
+    const why = cleaningBlocked(this.cageState);
+    if (why) { sfx('ui_error'); ui.toast(why, 'info'); return; }
+    this.hand.cancel();
+    ui.hideHamsterPanel();
+    this.cleaning = new CleaningGame(this, (r) => {
+      this.cleaning = null;
+      if (r.used) ui.toast(r.left > 0 ? `The brush has ${r.left} cleaning${r.left === 1 ? '' : 's'} left.` : 'That brush is worn out now. Buy a new one in the Shop.', 'good');
+      this.refreshInventory();
+      this.refreshCards(true);
+      this.setTool('hand');
+    });
   }
 
   carryMesh(slot) {
@@ -769,8 +856,18 @@ export class CageScene {
       if ((inv.treats[slot.id] || 0) <= 0) return;
       inv.treats[slot.id]--;
       const mesh = this.carryMesh(slot);
-      this.projectiles.spawnProjectile({ kind: 'treat', id: slot.id, mesh, position: res.position, velocity: res.velocity, radius: 0.2 });
-      if (res.swingSpeed > 8) sfx('whoosh', { volume: 0.6, rate: 1.4 });
+      const thrown = res.velocity.lengthSq() > 0.01;
+      if (thrown) {
+        // flung: it flies from the hand
+        this.projectiles.spawnProjectile({ kind: 'treat', id: slot.id, mesh, position: res.position, velocity: res.velocity, radius: 0.2 });
+        if (res.swingSpeed > 8) sfx('whoosh', { volume: 0.6, rate: 1.4 });
+      } else {
+        // let go: it drops straight onto the spot under the mouse; if that is an item,
+        // it lands on it and then tumbles off to the nearest free spot on the cage floor
+        const aim = this.dropAim(p);
+        const pr = this.projectiles.spawnProjectile({ kind: 'treat', id: slot.id, mesh, position: aim.hit.clone().add(new THREE.Vector3(0, 0.9, 0)), velocity: new THREE.Vector3(0, -2, 0), radius: 0.2 });
+        if (aim.free) pr.slideTo = aim.free;
+      }
       this.refreshInventory();
       return;
     }
@@ -799,6 +896,168 @@ export class CageScene {
     this.syncBowlBottle();
     this.refreshInventory();
     this.setTool(this.tool);
+  }
+
+  /** Green 3D arrow (with an ink outline and a ring on the ground) that marks where a dragged thing goes. */
+  dropMarker() {
+    if (this._marker) return this._marker;
+    const g = new THREE.Group();
+    const green = new THREE.MeshLambertMaterial({ color: 0x8be05f, emissive: 0x2a5a1a });
+    const ink = new THREE.MeshBasicMaterial({ color: 0x3a2b35, side: THREE.BackSide });
+    const arrow = new THREE.Group();
+    const head = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.42, 4), green);
+    head.rotation.x = Math.PI; head.rotation.y = Math.PI / 4; head.position.y = 0.21;
+    const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.36, 0.17), green);
+    shaft.position.y = 0.58;
+    for (const m of [head, shaft]) {
+      const o = new THREE.Mesh(m.geometry, ink);
+      o.position.copy(m.position); o.rotation.copy(m.rotation); o.scale.setScalar(1.22);
+      arrow.add(o, m);
+    }
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.2, 0.32, 20), new THREE.MeshBasicMaterial({ color: 0x8be05f, transparent: true, opacity: 0.85, depthWrite: false }));
+    ring.rotation.x = -Math.PI / 2;
+    const ringInk = new THREE.Mesh(new THREE.RingGeometry(0.16, 0.36, 20), new THREE.MeshBasicMaterial({ color: 0x3a2b35, transparent: true, opacity: 0.6, depthWrite: false }));
+    ringInk.rotation.x = -Math.PI / 2; ringInk.position.y = -0.005;
+    g.add(arrow, ringInk, ring);
+    g.userData = { arrow, ring, ringInk, t: 0 };
+    g.visible = false;
+    g.traverse((o) => { o.renderOrder = 5; });
+    this.scene.add(g);
+    this._marker = g;
+    return g;
+  }
+
+  /** Show where the dragged slot would end up (null hides the marker). */
+  updateDropMarker(slot, p) {
+    const m = this._marker || (slot ? this.dropMarker() : null);
+    if (!m) return;
+    let at = null, ground = true;
+    if (slot && p) {
+      if (slot.kind === 'treat') {
+        const aim = this.dropAim(p);
+        at = aim.free ? aim.free.clone().setY(this.cage.getBounds().floorY) : aim.hit;
+      } else if (slot.kind === 'brush') {
+        const b = this.cage.getBounds();
+        const h = pointOnDragPlane(this.camera, p.ndcX, p.ndcY, b.floorY, new THREE.Vector3());
+        if (h.x > b.minX && h.x < b.maxX && h.z > b.minZ && h.z < b.maxZ) { at = h; }
+      } else if (slot.kind === 'medicine') {
+        const e = this.hand.pick(p);
+        if (e) { at = e.getCenter(new THREE.Vector3()); at.y += (e.radius || 0.45) + 0.15; ground = false; }
+      } else {
+        const want = slot.kind === 'food' ? 'food_bowl' : 'water_bottle';
+        const it = this.cage.getItems().find((i) => i.type === want);
+        if (it) {
+          const bx = this.world.boxes.filter((x) => x.src?.item === it);
+          if (bx.length) {
+            at = new THREE.Vector3((bx[0].minX + bx[0].maxX) / 2, Math.max(...bx.map((x) => x.maxY)) + 0.1, (bx[0].minZ + bx[0].maxZ) / 2);
+            ground = slot.kind === 'food';
+          }
+        }
+      }
+    }
+    m.visible = !!at;
+    if (!at) return;
+    m.userData.arrow.visible = slot?.kind !== 'brush';   // the brush only shows its ring
+    m.position.copy(at); m.position.y += 0.02;
+    m.userData.ring.visible = m.userData.ringInk.visible = ground;
+    m.userData.ground = ground;
+  }
+
+  /**
+   * Where a dropped treat lands: the first thing under the mouse (cage floor or an item).
+   * -> { hit: Vector3 (point on that surface), free: Vector3 | null (nearest free floor spot when hit is not floor) }
+   */
+  dropAim(p) {
+    const b = this.cage.getBounds(), R = 0.2;
+    RAY.setFromCamera({ x: p.ndcX, y: p.ndcY }, this.camera);
+    const o = RAY.ray.origin, d = RAY.ray.direction;
+    let best = null, bestT = Infinity;
+    for (const box of this.world.boxes) {
+      const tag = box.src?.tag;
+      if (tag !== 'item' && tag !== 'cageFloor') continue;
+      // ray / box slab test
+      let t0 = 0, t1 = Infinity, ok = true;
+      for (const [a, mn, mx] of [['x', box.minX, box.maxX], ['y', box.minY, box.maxY], ['z', box.minZ, box.maxZ]]) {
+        if (Math.abs(d[a]) < 1e-9) { if (o[a] < mn || o[a] > mx) { ok = false; break; } continue; }
+        let ta = (mn - o[a]) / d[a], tb = (mx - o[a]) / d[a];
+        if (ta > tb) [ta, tb] = [tb, ta];
+        t0 = Math.max(t0, ta); t1 = Math.min(t1, tb);
+        if (t0 > t1) { ok = false; break; }
+      }
+      if (ok && t0 < bestT) { bestT = t0; best = box; }
+    }
+    let hit;
+    if (best) hit = o.clone().addScaledVector(d, bestT);
+    else {
+      // pointing past the cage: the floor plane, pulled back inside
+      const t = Math.abs(d.y) > 1e-6 ? (b.floorY - o.y) / d.y : 0;
+      hit = o.clone().addScaledVector(d, Math.max(0, t)).setY(b.floorY);
+    }
+    hit.x = THREE.MathUtils.clamp(hit.x, b.minX + R + 0.15, b.maxX - R - 0.15);
+    hit.z = THREE.MathUtils.clamp(hit.z, b.minZ + R + 0.15, b.maxZ - R - 0.15);
+    const onFloor = best?.src?.tag === 'cageFloor' || !best;
+    if (!onFloor) {
+      // pointed at an item (top or side): it lands on that item's top, under the mouse
+      hit.x = THREE.MathUtils.clamp(hit.x, best.minX + 0.05, best.maxX - 0.05);
+      hit.z = THREE.MathUtils.clamp(hit.z, best.minZ + 0.05, best.maxZ - 0.05);
+      hit.y = best.maxY;
+    }
+    if (onFloor && this.isFreeFloor(hit.x, hit.z, R)) return { hit: hit.setY(b.floorY), free: null };
+    return { hit, free: this.nearestFreeFloor(hit.x, hit.z, R) };
+  }
+
+  /** Is (x, z) on the cage floor clear of every item (for a ball of radius r)? */
+  isFreeFloor(x, z, r) {
+    const b = this.cage.getBounds(), m = r + 0.08;
+    if (x < b.minX + m || x > b.maxX - m || z < b.minZ + m || z > b.maxZ - m) return false;
+    for (const box of this.world.boxes) {
+      if (box.src?.tag !== 'item') continue;
+      if (x > box.minX - m && x < box.maxX + m && z > box.minZ - m && z < box.maxZ + m) return false;
+    }
+    return true;
+  }
+
+  /** Closest free floor spot to (x, z), searched in growing rings. */
+  nearestFreeFloor(x, z, r) {
+    const b = this.cage.getBounds();
+    for (let rad = 0.15; rad < 12; rad += 0.15) {
+      const n = Math.max(8, Math.round(rad * 10));
+      let best = null, bestD = Infinity;
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * Math.PI * 2, cx = x + Math.cos(a) * rad, cz = z + Math.sin(a) * rad;
+        if (!this.isFreeFloor(cx, cz, r)) continue;
+        const dd = (cx - x) ** 2 + (cz - z) ** 2;
+        if (dd < bestD) { bestD = dd; best = new THREE.Vector3(cx, b.floorY + r, cz); }
+      }
+      if (best) return best;
+    }
+    return null;
+  }
+
+  /** Treats that landed on an item hop off it in a little arc to their free floor spot. */
+  updateTreatSlides(dt = 0) {
+    for (const pr of this.projectiles?.list || []) {
+      if (pr.removed) continue;
+      const body = pr.body;
+      if (pr.hop) {
+        const H = pr.hop; H.t += dt;
+        const u = Math.min(1, H.t / H.dur), y = THREE.MathUtils.lerp(H.from.y, H.to.y, u) + H.h * 4 * u * (1 - u);
+        body.position.set(THREE.MathUtils.lerp(H.from.x, H.to.x, u), y, THREE.MathUtils.lerp(H.from.z, H.to.z, u));
+        body.velocity.set(0, 0, 0);
+        if (u >= 1) { body.kinematic = false; body.sleeping = false; body.velocity.set(0, -1, 0); pr.hop = null; }
+        continue;
+      }
+      if (!pr.slideTo) continue;
+      if (body.groundCollider?.tag === 'cageFloor' && body.grounded) { pr.slideTo = null; continue; }
+      // wait until it has landed on the item and nearly stopped bouncing
+      if (!(body.groundCollider?.tag === 'item' && (body.grounded || body.sleeping) && body.velocity.length() < 1.2)) continue;
+      const from = body.position.clone(), to = pr.slideTo.clone();
+      const dist = Math.hypot(to.x - from.x, to.z - from.z);
+      pr.hop = { from, to, t: 0, dur: THREE.MathUtils.clamp(0.25 + dist * 0.12, 0.3, 0.7), h: 0.35 + dist * 0.15 };
+      body.kinematic = true;   // the arc is scripted: physics leaves it alone until it lands
+      pr.slideTo = null;
+      sfx('bounce', { volume: 0.3, rate: 1.6 });
+    }
   }
 
   // ---------------------------------------------------------------- build mode
@@ -842,16 +1101,31 @@ export class CageScene {
       });
       this.scene.add(ghostItem.object3D);
     }
-    ui.hint('Move to choose a spot, tap to place. Use Rotate to turn it.');
-    ui.setToolbar([
-      { id: 'rotate', label: 'Rotate', icon: 'rotate' },
-      { id: 'cancelplace', label: 'Cancel', icon: 'close' },
-    ], (id) => {
-      if (id === 'rotate') { this.build.rot += Math.PI / 2; sfx('ui_click'); this.positionGhost(this.build.lastX, this.build.lastZ); }
-      if (id === 'cancelplace') this.cancelPlacing();
+    ui.hint(null);
+    ui.closeContextMenu?.();
+    ui.toggleInventory?.(false);
+    sfx('ui_confirm'); setTimeout(() => sfx('place', { rate: 0.7 }), 90);
+    ui.setBuildMode({
+      title: 'Build mode',
+      controls: [
+        { icon: 'move', text: 'Move' },
+        { icon: 'mouse_l', text: 'Place', id: 'place' },
+        { icon: 'mouse_r', text: 'Rotate', id: 'rotate' },
+        { keys: ['Esc'], text: 'Cancel', id: 'cancel' },
+      ],
+    }, (id) => {
+      if (id === 'rotate') this.rotateGhost();
+      if (id === 'place') this.confirmPlacing();
+      if (id === 'cancel') this.cancelPlacing();
     });
     const b = this.cage.getBounds();
     this.positionGhost((b.minX + b.maxX) / 2, (b.minZ + b.maxZ) / 2);
+    if (!isNew) this.refreshColliders();   // anything lying on it falls off
+  }
+
+  rotateGhost() {
+    if (this.build?.mode !== 'placing') return;
+    this.build.rot += Math.PI / 2; sfx('ui_click'); this.positionGhost(this.build.lastX, this.build.lastZ);
   }
 
   positionGhost(wx, wz) {
@@ -894,10 +1168,9 @@ export class CageScene {
     this.refreshColliders();
     saveGame();
     this.build = null;
+    ui.setBuildMode(null);
     this.setTool('hand');
     this.refreshInventory();
-    ui.hint('Placed! Right-click an item to move, turn or store it.');
-    setTimeout(() => ui.hint(null), 2500);
   }
 
   cancelPlacing() {
@@ -911,6 +1184,8 @@ export class CageScene {
       }
     }
     this.build = null;
+    ui.setBuildMode(null);
+    sfx('ui_close');
     this.setTool('hand');
     ui.hint(null);
   }
@@ -1012,12 +1287,22 @@ export class CageScene {
   }
 
   // ---------------------------------------------------------------- input
+  /** Mouse cursor over the cage view (see ui/cursor.js). */
+  cursor() {
+    if (this.cleaning) return this.cleaning.cursor();
+    if (this.putDown) return 'down';
+    if (this.build?.mode === 'placing') return 'move';
+    if (this.carry || this.orbit.dragging) return 'grab';
+    return this.hand.cursor() || (this.hoverItem ? 'menu' : 'arrow');
+  }
+
   pointerDown(p) {
     this.downP = { ...p };
     ui.closeContextMenu?.();
+    if (this.cleaning) { this.cleaning.pointerDown(p); return; }
     if (this.putDown) { this.setDownHere(); return; }
     if (this.build?.mode === 'placing') {
-      if (p.button === 2) { this.build.rot += Math.PI / 2; sfx('ui_click'); this.positionGhost(this.build.lastX, this.build.lastZ); this.rightDown = true; }
+      if (p.button === 2) { this.rotateGhost(); this.rightDown = true; }
       return;
     }
     if (p.button === 2) { this.rightDown = true; this.onBuildTap(p); return; }
@@ -1035,6 +1320,7 @@ export class CageScene {
   }
 
   pointerMove(p) {
+    if (this.cleaning) { this.cleaning.pointerMove(p); return; }
     if (this.putDown) { this.movePutDown(p); return; }
     if (this.build?.mode === 'placing') {
       const fp = this.floorPoint(p);
@@ -1049,10 +1335,13 @@ export class CageScene {
       return;
     }
     if (this.tool !== 'build') this.hand.pointerMove(p);
+    // a cage item under the mouse can be right-clicked for options
+    this.hoverItem = this.isHome && !this.hand.hover && !this.hand.held && !this.hand.pending ? this.pickItem(p) : null;
   }
 
   pointerUp(p) {
     if (this.rightDown) { this.rightDown = false; return; }
+    if (this.cleaning) { this.cleaning.pointerUp(p); return; }
     if (this.putDown) return;
     const wasTap = this.downP && Math.hypot(p.x - this.downP.x, p.y - this.downP.y) < 8 && p.time - this.downP.time < 0.35;
     if (this.build?.mode === 'placing') {
@@ -1076,15 +1365,18 @@ export class CageScene {
   }
 
   wheel(dy) {
-    if (this.putDown) return;
+    if (this.putDown || this.cleaning) return;
     this.orbit.dist = THREE.MathUtils.clamp(this.orbit.dist + dy * 0.01, 5, 30);
   }
 
   keyDown(e) {
     const k = (e.key || '').toLowerCase();
+    if (this.cleaning) { if (k === 'escape') this.cleaning.finish(false); return; }
     if (k === 'tab') { if (!this.putDown && this.build?.mode !== 'placing') ui.toggleInventory?.(); return; }
     if (k === 'f') { this.focusCamera(); return; }
+    if (k === 'h') { ui.toggleControls?.(); return; }
     if (k === 'escape' && this.build?.mode === 'placing') { this.cancelPlacing(); return; }
+    if (k === 'r' && this.build?.mode === 'placing') { this.rotateGhost(); return; }
     if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'q', 'e'].includes(k)) this.keys.add(k);
   }
   keyUp(e) {
@@ -1192,6 +1484,21 @@ export class CageScene {
     this.room.update?.(dt);
     this.moveCamera(dt);
     this.updatePutDown(dt);
+    this.cleaning?.update(dt);
+    if (this.isHome) {
+      this._statusT = (this._statusT || 0) - dt;
+      if (this._statusT <= 0) { this._statusT = 0.4; ui.setCageStatus({ dirt: this.cageState.dirt, canClean: !cleaningBlocked(this.cageState) }, () => this.startCleaning()); }
+    }
+    // dirty cage: one reminder per dirty spell
+    if (this.isHome) {
+      const d = this.cageState.dirt;
+      if (d > 0.5 && !this._dirtWarned) {
+        this._dirtWarned = true;
+        const has = (state.inventory.tools?.brush || 0) > 0;
+        ui.toast(has ? 'The cage is getting dirty! Click the cage badge (top right) or use the brush from your bag.' : 'The cage is getting dirty! Buy a Cleaning Brush in the Shop.', 'info');
+      } else if (d < 0.2) this._dirtWarned = false;
+    }
+    this.releaseOrphans(dt);
     this.updateCamera(dt);
 
     this.world.step(dt);
@@ -1210,6 +1517,15 @@ export class CageScene {
     }
     for (const e of this.entities) e.update(dt, envBase);
     this.projectiles.update(dt);
+    this.updateTreatSlides(dt);
+    if (this._marker?.visible) {
+      // the arrow bobs and turns slowly; the ring pulses
+      const u = this._marker.userData; u.t += dt;
+      u.arrow.position.y = 0.12 + 0.12 * (0.5 + 0.5 * Math.sin(u.t * 6));
+      u.arrow.rotation.y = u.t * 1.5;
+      const k = 1 + 0.12 * Math.sin(u.t * 6);
+      u.ring.scale.set(k, k, 1); u.ringInk.scale.set(k, k, 1);
+    }
     this.carry?.update(dt);
     this.hand.update(dt);
     this.cage.update(dt);

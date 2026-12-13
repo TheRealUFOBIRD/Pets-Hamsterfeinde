@@ -127,14 +127,20 @@ export function initUI(opts = {}) {
   const invHost = el('div', 'inv-host');
   invHost.style.cssText = 'display:flex;justify-content:center;max-width:100%;';
   const toolbar = el('div', 'toolbar frame paper hidden');
-  dock.append(invHost, toolbar);
-  hud.append(cards, top, hintEl, dock, money, clock);
+  const bagHost = el('div', 'bag-dock frame paper hidden');
+  const dockRow = el('div', 'dock-row');
+  dockRow.append(toolbar, bagHost);
+  dock.append(invHost, dockRow);
+  const controls = el('div', 'hud-controls hidden');
+  const topRight = el('div', 'hud-topright');
+  topRight.append(clock);
+  hud.append(cards, top, hintEl, dock, controls, money, topRight);
 
   const floatLayer = el('div', 'float-layer');
   const fadeEl = el('div', 'ui-fade');
   root.append(hud, floatLayer, fadeEl);
 
-  S.el = { hud, money, pill, coin: pill.querySelector('.coin'), num: pill.querySelector('.num'), clock, meters, toasts, cards, hint: hintEl, dock, invHost, toolbar, floatLayer, fade: fadeEl };
+  S.el = { hud, money, pill, coin: pill.querySelector('.coin'), num: pill.querySelector('.num'), clock, meters, toasts, cards, hint: hintEl, dock, invHost, toolbar, bagHost, controls, floatLayer, fade: fadeEl, topRight };
 
   window.addEventListener('keydown', onKey, true);
 
@@ -153,6 +159,27 @@ function onKey(e) {
     if (S.modals.length === 0) { e.preventDefault(); e.stopPropagation(); S.speechAdvance(); return; }
   }
   const top = S.modals[S.modals.length - 1];
+  // shop: Q / E switch tabs
+  if (top && S.shop && top === S.shop.entry && !e.repeat && /^[qe]$/i.test(e.key)) {
+    e.preventDefault(); e.stopImmediatePropagation(); shopTabStep(/q/i.test(e.key) ? -1 : 1); return;
+  }
+  // TAB with a window open: close it and open the bag
+  if (top && e.key === 'Tab' && S.inv && S.root.classList.contains('win-open') && !S.el.bagHost.classList.contains('hidden')) {
+    e.preventDefault(); e.stopImmediatePropagation(); S.inv.tog.click(); return;
+  }
+  // hotbar: number keys press the matching button (also while a window is open)
+  if (!S.speechPending && !S.title && !e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey
+    && !S.root.classList.contains('build-mode') && !S.el.toolbar.classList.contains('hidden')
+    && !(e.target && e.target.closest?.('input, textarea, [contenteditable="true"]'))) {
+    const n = [...S.el.toolbar.querySelectorAll('.tool')].find((x) => x.dataset.hk && x.dataset.hk.toLowerCase() === String(e.key).toLowerCase());
+    if (n) {
+      e.preventDefault(); e.stopPropagation();
+      n.classList.remove('kpress'); void n.offsetWidth; n.classList.add('kpress');
+      setTimeout(() => n.classList.remove('kpress'), 220);
+      n.click();
+      return;
+    }
+  }
   if (!top) return;
   if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); top.cancel?.(); }
   else if (e.key === 'Enter' && top.confirm) { e.preventDefault(); e.stopPropagation(); top.confirm(); }
@@ -259,7 +286,7 @@ export function hint(text, icon = 'info') {
   if (text === S.hintText) return;
   S.hintText = text;
   for (const c of [...host.children]) c.remove();
-  host.appendChild(el('div', 'in', `${iconSvg(icon)}<span>${esc(text)}</span>`));
+  host.appendChild(el('div', 'in fctl', `<span class="fctl-ico">${iconSvg(icon)}</span><span class="fctl-t">${esc(text)}</span>`));
 }
 
 /** meter(id, label, value0to1 | null, { color, icon }?) — null removes the meter. */
@@ -314,11 +341,24 @@ export function setToolbar(buttons, onPick) {
     bar.innerHTML = '';
     S.toolBtns.clear();
     buttons.forEach((b, i) => {
-      const n = el('button', 'tool', `<span class="ico"></span><span class="lbl"></span>`);
+      const hk = b.key ?? (i < 9 ? String(i + 1) : null);
+      const n = el('button', 'tool', `<span class="ico"></span><span class="lbl"></span>${hk ? `<span class="keycap hk">${esc(hk)}</span>` : ''}`);
+      n.dataset.hk = hk || '';
       n.type = 'button';
       n.dataset.id = b.id;
       const rec = { el: n, ico: n.querySelector('.ico'), lbl: n.querySelector('.lbl'), last: {} };
-      press(n, () => S.toolPick && S.toolPick(b.id, rec.data));
+      press(n, () => {
+        // a window is open: the hotbar still works. Its own button closes it, any other closes it and acts
+        if (S.modals.length) {
+          const same = S.winTool === b.id;
+          closeAllWindows();
+          if (same) return;
+        }
+        S.toolPick && S.toolPick(b.id, rec.data);
+        S.winTool = S.modals.length ? b.id : null;
+        // windows that open a moment later (async) still count as this button's
+        setTimeout(() => { if (S.modals.length && !S.winTool) S.winTool = b.id; }, 60);
+      });
       S.toolBtns.set(b.id, rec);
       bar.appendChild(n);
       enter(n, 'e-pop', 0.05 + i * 0.04);
@@ -350,113 +390,147 @@ export function setToolbar(buttons, onPick) {
   }
 }
 
-// ------------------------------------------------------------------ inventory bar (drag source)
+// ------------------------------------------------------------------ bag (inventory window, drag source)
 /**
- * setInventory(slots [{ id, kind, icon, label, count, disabled? }], onGrab(slot, pointerEvent))
- * Pass null / [] to hide. pointerdown on a filled slot calls onGrab; the caller tracks the drag
- * with window pointer events (see dragGhost).
+ * setInventory(slots [{ id, kind, group, icon, name, desc, how, label, count, disabled? }] | null, onGrab(slot, pointerEvent))
+ * null hides the bag (scenes without one); [] shows an empty bag. The bag is a button next to the
+ * toolbar (TAB) that opens a window with the things grouped by kind. pointerdown on a filled slot
+ * calls onGrab; the caller tracks the drag with window pointer events (see dragGhost).
  */
 export function setInventory(slots, onGrab) {
   ensure();
   S.invGrab = onGrab || null;
-  const host = S.el.invHost;
-  slots = slots || [];
-  if (!slots.length) {
-    if (S.inv) { removeAnimated(S.inv.el, 'out', 10); S.inv = null; }
+  if (!slots) {
+    if (S.inv) { S.inv.panel.remove(); S.inv.tog.remove(); S.inv = null; }
+    S.el.bagHost.classList.add('hidden');
     S.invKey = null; S.invSlots.clear();
-    S.root.classList.remove('has-inv');
+    S.root.classList.remove('has-inv', 'inv-open');
     return;
   }
   S.root.classList.add('has-inv');
   if (!S.inv) {
-    const e = el('div', 'inv frame sm paper' + (S.invCollapsed ? ' collapsed' : ''));
-    const tog = button(null, { color: 'lime', cls: 'inv-toggle' });
-    tog.innerHTML = '<span class="key">TAB</span><span class="t">Inventory</span>';
-    tog.title = 'Open / close the inventory (TAB)';
-    const lab = el('div', 'inv-label', '');
-    const row = el('div', 'inv-slots');
-    const info = el('div', 'inv-info-pos');
-    info.style.cssText = 'position:absolute;bottom:calc(100% + .45em);left:0;transform:translateX(-50%);pointer-events:none;';
-    e.append(tog, lab, row, info);
-    press(tog, () => toggleInventory(), { sound: null });
-    row.addEventListener('wheel', (ev) => {
-      if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) { row.scrollLeft += ev.deltaY; ev.preventDefault(); }
-    }, { passive: false });
-    host.appendChild(e);
-    S.inv = { el: e, row, info };
+    const tog = el('button', 'tool bag-tool', `<span class="ico">${iconSvg('bag')}</span><span class="lbl">Bag</span><span class="keycap">TAB</span>`);
+    tog.type = 'button';
+    tog.title = 'Open / close your bag (TAB)';
+    press(tog, () => { if (S.modals.length) { closeAllWindows(); setTimeout(() => toggleInventory(true), 30); } else toggleInventory(); }, { sound: null });
+    S.el.bagHost.appendChild(tog);
+    const wasHidden = S.el.bagHost.classList.contains('hidden');
+    S.el.bagHost.classList.remove('hidden');
+    if (wasHidden) enter(S.el.bagHost, 'e-rise');
+
+    const panel = el('div', 'bag-panel frame paper hidden');
+    const head = el('div', 'win-title fctl', `<span class="fctl-ico">${iconSvg('bag')}</span><span class="fctl-t">Bag</span>`);
+    const keyHint = el('div', 'win-esc', '<span class="keycap">TAB</span>');
+    const x = button(null, { icon: 'close', color: 'red', cls: 'x-btn' });
+    press(x, () => toggleInventory(false), { sound: null });
+    const body = el('div', 'bag-body');
+    const info = el('div', 'bag-info');
+    panel.append(head, keyHint, x, body, info);
+    body.addEventListener('wheel', (ev) => ev.stopPropagation(), { passive: true });
+    S.el.hud.appendChild(panel);
+    S.inv = { panel, body, info, tog };
+    window.addEventListener('resize', placeBag);
   }
-  const row = S.inv.row;
-  const key = slots.map((s) => s.id).join('|');
+  slots = slots.filter(Boolean);
+  const key = slots.map((x) => x.id).join('|');
   if (key !== S.invKey) {
     S.invKey = key;
-    row.innerHTML = '';
+    const body = S.inv.body;
+    body.innerHTML = '';
     S.invSlots.clear();
-    slots.forEach((s, i) => {
-      const n = el('div', 'slot', `<span class="ico"></span><span class="cbadge"></span>`);
-      const rec = { el: n, ico: n.querySelector('.ico'), badge: n.querySelector('.cbadge'), last: {} };
-      n.addEventListener('pointerenter', (ev) => { if (ev.pointerType === 'mouse') { hoverSnd(); showInvInfo(rec); } });
-      n.addEventListener('pointerleave', () => hideInvInfo(rec));
-      n.addEventListener('pointerdown', (ev) => {
-        if (ev.button != null && ev.button > 0) return;
-        const d = rec.data;
-        if (!d || d.disabled || (d.count != null && !(Number(d.count) > 0))) { snd('ui_error'); shakeEl(n); showInvInfo(rec); setTimeout(() => hideInvInfo(rec), 900); return; }
-        ev.preventDefault();
-        try { if (n.hasPointerCapture?.(ev.pointerId)) n.releasePointerCapture(ev.pointerId); } catch (_) { /* ignore */ }
-        snd('ui_click');
-        if (ev.pointerType !== 'mouse') { showInvInfo(rec); setTimeout(() => hideInvInfo(rec), 900); }
-        S.invGrab && S.invGrab(d, ev);
-      });
-      S.invSlots.set(s.id, rec);
-      row.appendChild(n);
-      enter(n, 'e-pop', i * 0.035);
-    });
+    if (!slots.length) body.appendChild(el('div', 'bag-empty', `${iconSvg('shop')}<span>Your bag is empty.<br>Buy food, water and treats in the <b>Shop</b>.</span>`));
+    const groups = new Map();
+    for (const sl of slots) { const g = sl.group || 'Other'; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(sl); }
+    let i = 0;
+    for (const [g, list] of groups) {
+      body.appendChild(el('div', 'bag-group', esc(g)));
+      const grid = el('div', 'bag-grid');
+      for (const sl of list) {
+        const n = el('div', 'slot', `<span class="ico"></span><span class="cbadge"></span>`);
+        const rec = { el: n, ico: n.querySelector('.ico'), badge: n.querySelector('.cbadge'), last: {} };
+        n.addEventListener('pointerenter', (ev) => { if (ev.pointerType === 'mouse') { hoverSnd(); showInvInfo(rec); } });
+        n.addEventListener('pointerleave', () => hideInvInfo(rec));
+        n.addEventListener('pointerdown', (ev) => {
+          if (ev.button != null && ev.button > 0) return;
+          const d = rec.data;
+          if (!d || d.disabled || (d.count != null && !(Number(d.count) > 0))) { snd('ui_error'); shakeEl(n); return; }
+          ev.preventDefault();
+          try { if (n.hasPointerCapture?.(ev.pointerId)) n.releasePointerCapture(ev.pointerId); } catch (_) { /* ignore */ }
+          snd('ui_click');
+          showInvInfo(rec);
+          S.invGrab && S.invGrab(d, ev);
+        });
+        S.invSlots.set(sl.id, rec);
+        grid.appendChild(n);
+        if (!S.invCollapsed) enter(n, 'e-pop', Math.min(0.4, i++ * 0.025));
+      }
+      body.appendChild(grid);
+    }
+    showInvInfo(null);
   }
-  for (const s of slots) {
-    const rec = S.invSlots.get(s.id);
+  for (const sl of slots) {
+    const rec = S.invSlots.get(sl.id);
     if (!rec) continue;
-    rec.data = s;
+    rec.data = sl;
     const L = rec.last;
-    if (L.icon !== s.icon) { rec.ico.innerHTML = iconSvg(s.icon || s.id); L.icon = s.icon; }
-    const cnt = s.count == null ? '' : String(s.count);
+    if (L.icon !== sl.icon) { rec.ico.innerHTML = iconSvg(sl.icon || sl.id); L.icon = sl.icon; }
+    const cnt = sl.count == null ? '' : String(sl.count);
     if (L.count !== cnt) {
       rec.badge.textContent = cnt;
       rec.badge.style.display = cnt === '' ? 'none' : '';
       if (L.count !== undefined) flash(rec.badge, 'bump', 460);
       L.count = cnt;
     }
-    rec.el.classList.toggle('empty', !!s.disabled || (s.count != null && !(Number(s.count) > 0)));
-    rec.el.title = s.label || '';
+    rec.el.classList.toggle('empty', !!sl.disabled || (sl.count != null && !(Number(sl.count) > 0)));
+    rec.el.title = '';
     if (S.inv.hoverRec === rec) showInvInfo(rec);
   }
+  S.inv.tog.classList.toggle('active', !S.invCollapsed);
+  S.root.classList.toggle('inv-open', !S.invCollapsed);
+  if (!S.invCollapsed) placeBag();
 }
 function showInvInfo(rec) {
-  if (!S.inv || !rec.data) return;
-  const s = rec.data;
+  if (!S.inv) return;
   S.inv.hoverRec = rec;
-  const info = S.inv.info;
-  const er = S.inv.el.getBoundingClientRect(), sr = rec.el.getBoundingClientRect();
-  info.style.left = `${sr.left + sr.width / 2 - er.left}px`;
-  const html = `${iconSvg(s.icon || s.id)}<span>${esc(s.label || prettify(s.id))}</span><span class="cnt">x${esc(s.count ?? 0)}</span>`;
-  if (info._html !== html || !info.firstChild) {
-    info._html = html;
-    info.innerHTML = '';
-    info.appendChild(el('div', 'inv-info frame sm paper', html));
-  }
+  const s = rec?.data;
+  const html = s
+    ? `<div class="bi-ico">${iconSvg(s.icon || s.id)}</div><div class="bi-txt"><div class="bi-name">${esc(s.name || s.label || prettify(s.id))}${s.count != null ? ` <span class="cnt">x${esc(s.count)}</span>` : ''}</div><div class="bi-desc">${esc(s.desc || '')}</div>${s.how ? `<div class="bi-how">${iconSvg('hand')}${esc(s.how)}</div>` : ''}</div>`
+    : `<div class="bi-hint">${iconSvg('hand')}<span>Drag things from the bag into the cage.</span></div>`;
+  if (S.inv.info._html !== html) { S.inv.info._html = html; S.inv.info.innerHTML = html; }
 }
 function hideInvInfo(rec) {
   if (!S.inv || S.inv.hoverRec !== rec) return;
-  S.inv.hoverRec = null;
-  S.inv.info.innerHTML = '';
-  S.inv.info._html = null;
+  showInvInfo(null);
+}
+/** Puts the bag window just above the bag button, its right edge in line with the button. */
+function placeBag() {
+  if (!S.inv || S.invCollapsed) return;
+  const root = S.root.getBoundingClientRect(), b = S.inv.tog.getBoundingClientRect(), dock = S.el.bagHost.getBoundingClientRect();
+  const p = S.inv.panel;
+  const right = Math.max(8, root.right - b.right - 4);
+  p.style.right = `${right}px`;
+  p.style.bottom = `${root.bottom - dock.top + 10}px`;
 }
 
-/** Open / close the inventory bar (TAB). open: true | false | undefined (toggle). */
+/** Open / close the bag (TAB). open: true | false | undefined (toggle). */
 export function toggleInventory(open) {
   if (!S.inv) return false;
   const want = open === undefined ? S.invCollapsed : !!open;
   if (want === !S.invCollapsed) return want;
+  if (want && S.modals.length) return false;   // another window is open
   S.invCollapsed = !want;
-  S.inv.el.classList.toggle('collapsed', S.invCollapsed);
+  const p = S.inv.panel;
+  S.inv.tog.classList.toggle('active', want);
+  S.root.classList.toggle('inv-open', want);
+  if (want) {
+    p.classList.remove('hidden', 'out');
+    placeBag();
+    p.classList.remove('bag-in'); void p.offsetWidth; p.classList.add('bag-in');
+    [...p.querySelectorAll('.slot')].forEach((n, i) => enter(n, 'e-pop', Math.min(0.4, 0.06 + i * 0.025)));
+  } else {
+    p.classList.add('out');
+    setTimeout(() => { if (S.invCollapsed) p.classList.add('hidden'); p.classList.remove('out'); }, 180);
+  }
   snd(S.invCollapsed ? 'ui_close' : 'ui_open');
   return want;
 }
@@ -495,6 +569,7 @@ export function closeContextMenu() {
 /** dragGhost(icon | null, x, y) — floating icon following the pointer during a drag (null hides). */
 export function dragGhost(icon, x, y) {
   ensure();
+  document.documentElement.classList.toggle('dragging', !!icon);
   if (!icon) {
     if (S.ghost) { const g = S.ghost; S.ghost = null; S.ghostIcon = null; g.style.transition = 'opacity .12s'; g.style.opacity = '0'; setTimeout(() => g.remove(), 130); }
     return;
@@ -698,12 +773,17 @@ export function hideHamsterPanel() {
 // ------------------------------------------------------------------ modal infrastructure
 function openModal(content, { cancel, confirm, backdropCancels = false } = {}) {
   ensure();
+  // only one window at a time: a new one closes the bag (and any right-click menu)
+  if (S.inv && !S.invCollapsed) toggleInventory(false);
+  closeContextMenu?.();
   const layer = el('div', 'modal-layer');
   layer.appendChild(content);
   content.classList.add('modal');
   S.root.appendChild(layer);
   const entry = { layer, cancel, confirm };
   S.modals.push(entry);
+  S.root.classList.add('win-open');
+  S.winTool = null;
   if (backdropCancels) layer.addEventListener('pointerdown', (e) => { if (e.target === layer) entry.cancel?.(); });
   snd('ui_open');
   return entry;
@@ -712,6 +792,15 @@ function closeModal(entry) {
   const i = S.modals.indexOf(entry);
   if (i >= 0) S.modals.splice(i, 1);
   removeAnimated(entry.layer, 'out', 220);
+  if (!S.modals.length) { S.root.classList.remove('win-open'); S.winTool = null; }
+}
+/** Close every open window (as if Esc was pressed on each). */
+function closeAllWindows() {
+  for (let guard = 0; S.modals.length && guard < 8; guard++) {
+    const top = S.modals[S.modals.length - 1];
+    if (top.cancel) top.cancel(); else closeModal(top);
+    if (S.modals[S.modals.length - 1] === top) closeModal(top);   // its cancel did not close it
+  }
 }
 
 // ------------------------------------------------------------------ dialog
@@ -826,11 +915,12 @@ export function openShop({ tabs = [], money = 0, title = 'Shop', onClose } = {},
   if (S.shop) { S.shop.onBuy = onBuy; updateShop({ tabs, money }); return S.shop.promise; }
   const box = el('div', 'shop frame paper');
   box.innerHTML = `
+    <div class="win-title fctl"><span class="fctl-ico">${iconSvg('shop')}</span><span class="fctl-t">${esc(title)}</span></div>
+    <div class="win-esc"><span class="keycap">Esc</span></div>
     <div class="shop-head">
-      <div class="modal-title">${iconSvg('shop')}<span>${esc(title)}</span></div>
+      <div class="tabs-wrap"><span class="keycap tk">Q</span><div class="tabs"></div><span class="keycap tk">E</span></div>
       <div class="pill shop-money">${iconSvg('coin')}<span class="num">0</span></div>
     </div>
-    <div class="tabs"></div>
     <div class="body"><div class="tiles"></div><div class="infobox"></div></div>`;
   const x = button(null, { icon: 'close', color: 'red', cls: 'x-btn' });
   box.appendChild(x);
@@ -840,7 +930,11 @@ export function openShop({ tabs = [], money = 0, title = 'Shop', onClose } = {},
     moneyEl: box.querySelector('.shop-money'), msg: null,
   };
   sh.promise = new Promise((r) => { sh.resolve = r; });
-  sh.entry = openModal(box, { cancel: () => { snd('ui_close'); closeShop(); }, backdropCancels: false });
+  sh.entry = openModal(box, {
+    cancel: () => { snd('ui_close'); closeShop(); },
+    confirm: () => { const it = selItem(); const b = sh.info.querySelector('.buy'); if (it && b && !b.classList.contains('disabled')) doBuy(it, b); },
+    backdropCancels: false,
+  });
   press(x, () => closeShop(), { sound: 'ui_close' });
   renderShop(true);
   return sh.promise;
@@ -862,6 +956,16 @@ export function closeShop() {
 function renderShopMoney() {
   const sh = S.shop;
   if (sh) sh.moneyEl.querySelector('.num').textContent = String(Math.round(sh.money));
+}
+function shopTabStep(d) {
+  const sh = S.shop;
+  if (!sh || !sh.tabs.length) return;
+  const i = Math.max(0, sh.tabs.findIndex((t) => t.id === sh.tab));
+  const n = (i + d + sh.tabs.length) % sh.tabs.length;
+  sh.tab = sh.tabs[n].id; sh.sel = null; sh.msg = null;
+  snd('ui_click');
+  renderShop(true);
+  sh.tabsEl.querySelector('.tab.on')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
 }
 function curTab() {
   const sh = S.shop;
@@ -938,6 +1042,7 @@ function renderInfo(animate) {
     ${it.note != null && it.note !== '' ? `<div class="ib-note">${esc(it.note)}</div>` : ''}
     <div class="ib-msg${sh.msg ? ' ' + sh.msg.kind + ' pop' : ''}">${sh.msg ? esc(sh.msg.text) : ''}</div>`;
   const buy = button(label, { icon: it.owned ? 'check' : 'coin', color: poor ? 'orange' : 'lime', cls: 'buy', disabled: !!(it.owned || it.disabled) });
+  if (!(it.owned || it.disabled)) buy.insertAdjacentHTML('beforeend', '<span class="keycap bk">Enter</span>');
   info.appendChild(buy);
   if (animate) enter(info.querySelector('.ib-icon'), 'e-pop', 0);
   press(buy, () => doBuy(it, buy), { sound: null });
@@ -1009,6 +1114,7 @@ function runSpeech(name, text, color) {
       const b = el('div', 'speech frame paper', `<div class="name"></div><div class="text"></div><div class="more">&#9660;</div>`);
       layer.appendChild(b);
       S.root.appendChild(layer);
+      S.root.classList.add('speaking');
       box = S.speechBox = { layer, b, name: b.querySelector('.name'), text: b.querySelector('.text') };
       layer.addEventListener('pointerdown', (e) => { e.preventDefault(); S.speechAdvance && S.speechAdvance(); });
       snd('ui_open');
@@ -1039,12 +1145,137 @@ function runSpeech(name, text, color) {
       if (S.speechPending <= 0) {
         S.speechPending = 0;
         S.speechBox = null;
+        S.root.classList.remove('speaking');
         box.b.classList.add('out');
         setTimeout(() => box.layer.remove(), 200);
       }
       resolve();
     };
   });
+}
+
+// ------------------------------------------------------------------ controls legend
+/**
+ * setControls([{ keys: ['W','A','S','D'] | icon: 'mouse_l', text }] | null) — small legend in the
+ * bottom-left corner. H (or a click on its header) folds it; the choice is remembered.
+ */
+// ------------------------------------------------------------------ floating controls (shared style)
+/** One floating control: a bobbing icon (or keycaps) with outlined words next to it. */
+function fctl(c, i, onPress) {
+  const what = c.icon ? iconSvg(c.icon) : (c.keys || []).map((k) => `<span class="keycap">${esc(k)}</span>`).join('');
+  const n = el(c.id ? 'button' : 'div', 'fctl' + (c.id ? ' clickable' : ''), `<span class="fctl-ico" style="animation-delay:${(-i * 0.35).toFixed(2)}s">${what}</span><span class="fctl-t">${esc(c.text)}</span>`);
+  if (c.id) { n.type = 'button'; press(n, () => onPress?.(c.id), { sound: null }); }
+  return n;
+}
+
+/** Mini game header inside the focus overlay: { title, text, progress 0..1, time, par }. */
+export function setFocusInfo({ title, text, progress = 0, time = 0, par } = {}) {
+  const f = S.build?.frame.querySelector('.focus-info');
+  if (!f) return;
+  f.querySelector('.fi-title').textContent = title || '';
+  const t = f.querySelector('.fi-text');
+  if (t.textContent !== String(text ?? '')) { t.textContent = text ?? ''; flash(t, 'bump', 400); }
+  f.querySelector('.fi-bar > i').style.width = `${Math.round(Math.max(0, Math.min(1, progress)) * 100)}%`;
+  const tm = f.querySelector('.fi-time');
+  tm.textContent = `${time.toFixed(1)} s`;
+  tm.classList.toggle('late', par != null && time > par);
+}
+/** Big result in the middle of the screen: { title, stars 0..3, sub }. */
+export function focusResult({ title, stars = 0, sub = '' } = {}) {
+  ensure();
+  const n = el('div', 'focus-result', `<div class="fr-title fctl-t">${esc(title || '')}</div>
+    <div class="fr-stars">${[0, 1, 2].map((i) => `<span class="fr-star${i < stars ? ' on' : ''}" style="animation-delay:${0.25 + i * 0.2}s">${iconSvg('star')}</span>`).join('')}</div>
+    <div class="fr-sub fctl-t">${esc(sub)}</div>`);
+  S.root.appendChild(n);
+  setTimeout(() => removeAnimated(n, 'out', 250), 2100);
+}
+
+// ------------------------------------------------------------------ cage status (top right, before the clock)
+/** setCageStatus({ dirt 0..1, canClean } | null, onClick) */
+export function setCageStatus(st, onClick) {
+  ensure();
+  let n = S.el.cageStatus;
+  if (!st) { n?.classList.add('hidden'); return; }
+  if (!n) {
+    n = S.el.cageStatus = el('button', 'hud-cage pill', `<span class="hc-ico">${iconSvg('cage')}<span class="hc-flies"></span></span><span class="hc-txt"><span class="hc-lbl"></span><span class="hc-bar"><i></i></span></span><span class="keycap hc-alert">!</span>`);
+    n.type = 'button';
+    S.el.topRight.insertBefore(n, S.el.clock);
+    press(n, () => S.cageClick?.(), { sound: null });
+    enter(n, 'e-pop');
+  }
+  S.cageClick = onClick;
+  n.classList.remove('hidden');
+  const d = Math.max(0, Math.min(1, st.dirt || 0));
+  const lvl = d < 0.2 ? 0 : d < 0.45 ? 1 : d < 0.7 ? 2 : 3;
+  const words = ['Clean', 'A bit dirty', 'Dirty', 'Filthy!'];
+  n.dataset.lvl = lvl;
+  n.querySelector('.hc-lbl').textContent = words[lvl];
+  n.querySelector('.hc-bar > i').style.width = `${Math.round((1 - d) * 100)}%`;
+  n.classList.toggle('can-clean', !!st.canClean);
+  n.title = lvl === 0 ? 'Cage: clean' : st.canClean ? 'Cage is dirty: click to scrub it with your brush' : 'Cage is dirty: buy a Cleaning Brush in the Shop';
+}
+
+// ------------------------------------------------------------------ build mode overlay
+/**
+ * setBuildMode({ title, controls: [{ id?, icon? | keys?, text }] }, onPress(id)) | setBuildMode(null)
+ * Hides the whole HUD, draws a yellow/black hazard border around the screen and floats the controls
+ * (bobbing icons with their words) at the bottom. Controls with an id can be clicked too.
+ */
+export function setBuildMode(spec, onPress) {
+  ensure();
+  if (!spec) {
+    if (!S.build) return;
+    const { frame, bar } = S.build; S.build = null;
+    S.root.classList.remove('build-mode');
+    frame.classList.add('out'); bar.classList.add('out');
+    setTimeout(() => { frame.remove(); bar.remove(); }, 260);
+    return;
+  }
+  if (S.build) setBuildMode(null);
+  // stripes: false = the same clean focus view without the hazard border (e.g. putting a hamster down)
+  const frame = spec.stripes === false ? el('div', 'build-wrap')
+    : el('div', 'build-wrap', `<div class="build-frame"></div><div class="build-sign"><span>${esc(spec.title || 'Build mode')}</span></div>`);
+  if (spec.info) frame.insertAdjacentHTML('beforeend', '<div class="focus-info"><div class="fi-row fctl"><span class="fctl-t fi-title"></span><span class="fctl-t fi-text"></span></div><div class="fi-bar"><i></i></div><div class="fi-time fctl-t"></div></div>');
+  const bar = el('div', 'build-bar fctl-bar');
+  spec.controls.forEach((c, i) => {
+    const n = fctl(c, i, onPress);
+    bar.appendChild(n);
+    enter(n, 'e-rise', 0.08 + i * 0.06);
+  });
+  S.root.append(frame, bar);
+  S.root.classList.add('build-mode');
+  S.build = { frame, bar };
+}
+
+export function setControls(list) {
+  ensure();
+  const box = S.el.controls;
+  if (!list || !list.length) { box.classList.add('hidden'); S.controlsKey = null; return; }
+  const key = JSON.stringify(list);
+  box.classList.remove('hidden');
+  if (key === S.controlsKey) return;
+  S.controlsKey = key;
+  let folded = false;
+  try { folded = localStorage.getItem('hf-controls-folded') === '1'; } catch (_) { /* private mode */ }
+  box.innerHTML = '';
+  const card = el('div', 'ctl' + (folded ? ' folded' : ''));
+  const head = el('button', 'ctl-head fctl clickable', `<span class="fctl-ico"><span class="keycap">H</span></span><span class="fctl-t">Controls</span><span class="chev">&#9660;</span>`);
+  head.type = 'button';
+  const rows = el('div', 'ctl-rows');
+  list.forEach((r, i) => rows.appendChild(fctl(r, i + 1)));
+  card.append(head, rows);
+  box.appendChild(card);
+  press(head, () => toggleControls(), { sound: null });
+  S.controlsCard = card;
+  enter(card, 'e-left');
+}
+export function toggleControls() {
+  const c = S.controlsCard;
+  if (!c || S.el.controls.classList.contains('hidden')) return;
+  const folded = !c.classList.contains('folded');
+  c.classList.toggle('folded', folded);
+  snd(folded ? 'ui_close' : 'ui_open');
+  try { localStorage.setItem('hf-controls-folded', folded ? '1' : '0'); } catch (_) { /* private mode */ }
 }
 
 // ------------------------------------------------------------------ title screen
@@ -1073,7 +1304,7 @@ export function showTitle({ hasSave = false, onNew, onContinue, transparent = fa
   const ham = el('div', 'title-ham', titleHamsterSvg());
   ham.innerHTML += `<div class="title-sparkle">${iconSvg('star')}</div>`;
   mid.append(el('div', 'title-bolt b2', iconSvg('energy')), ham, el('div', 'title-bolt b1', iconSvg('energy')));
-  ham.style.cursor = 'pointer';
+  ham.style.cursor = 'var(--cur-point, pointer)';
   ham.addEventListener('pointerdown', (e) => {
     snd('ui_error');
     flash(ham, 'anim-shake', 460);

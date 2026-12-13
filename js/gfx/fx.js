@@ -207,6 +207,20 @@ class FX {
     this.sparkle(pos);
   }
 
+  /** Coins bursting out of a point in every direction: they fly, spin, fall and blink out. */
+  coinBurst(pos, n = 8, power = 1) {
+    for (let i = 0; i < n; i++) {
+      // even spread around, random tilt, always a bit upwards
+      const a = (i / n) * Math.PI * 2 + Math.random() * 0.7;
+      const up = 0.35 + Math.random() * 0.65;
+      const sp = (1.6 + Math.random() * 1.4) * power;
+      this.spawn({ tex: 'fx_coin', pos,
+        vx: Math.cos(a) * sp, vz: Math.sin(a) * sp, vy: (2.2 + up * 2.6) * power,
+        gravity: -9.5, drag: 0.4, life: 0.75 + Math.random() * 0.4,
+        size: 0.15 + Math.random() * 0.09, pop: 0.06, flip: 8 + Math.random() * 8, delay: Math.random() * 0.06 });
+    }
+  }
+
   skull(pos) {
     this.spawn({ tex: 'fx_skull', pos, oy: 0.2, vy: 0.35, life: 1.8, size: 0.42, pop: 0.15, wobble: 0.05 });
   }

@@ -9,6 +9,7 @@ import { applyDamage, eat, drink, markBrainActive, moodOf, beginFlight, onThrown
 import { state } from './state.js';
 
 const WALK = 1.2;
+const FULL = 85;          // hunger at or above this: not hungry, won't eat treats
 const RUN = 3.0;
 const now = () => (globalThis.performance?.now ? performance.now() : Date.now()) / 1000;
 const clamp = (v, a = 0, b = 100) => (v < a ? a : v > b ? b : v);
@@ -434,7 +435,7 @@ export class HamsterBrain {
       return;
     }
     // opportunistic snack / drink
-    if (h.hunger < 75 && r() < 0.12 && this.t > this.bowlEmptyUntil && this._tryGoto(env, ['eat'], { filter: (u) => !isTreat(u) })) return;
+    if (h.hunger < 62 && r() < 0.12 && this.t > this.bowlEmptyUntil && this._tryGoto(env, ['eat'], { filter: (u) => !isTreat(u) })) return;
     if (h.thirst < 75 && r() < 0.12 && this.t > this.waterEmptyUntil && this._tryGoto(env, ['drink'])) return;
 
     // social
@@ -499,6 +500,7 @@ export class HamsterBrain {
   }
 
   _tryTreat(env, maxDist) {
+    if (this.h.hunger >= FULL) return false;   // full: a treat is not interesting
     return this._tryGoto(env, ['eat'], { filter: isTreat, maxDist, speed: RUN * 0.8, purpose: 'treat' });
   }
 
@@ -509,6 +511,7 @@ export class HamsterBrain {
     const h = this.h;
     if (!(env?.uses || []).some(isTreat)) return;
     if (this.goal?.purpose === 'treat') return;
+    if (h.hunger >= FULL) return;               // full: ignores snacks lying around
     if (h.fear > 70) return;                    // too scared to care about snacks
     const sleeping = this.mode === 'sleep' || (this.mode === 'use' && this.modeData?.sleeping);
     if (sleeping) {
@@ -892,7 +895,7 @@ export class HamsterBrain {
           if (taken > 0) { this._fx('hearts'); this._sfx('squeak_happy'); }
           return null;
         }
-        if (this.timer <= 0 || h.hunger >= 97) return null;
+        if (this.timer <= 0 || h.hunger >= 92) return null;   // full: stop eating
         md.eatTick -= dt;
         if (md.eatTick <= 0) {
           md.eatTick = 0.5;

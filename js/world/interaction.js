@@ -115,6 +115,14 @@ export class HandInteraction {
 
   get holding() { return this.held; }
 
+  /** Cursor for the hand: fist while holding, petting hand while stroking, open hand over a hamster. */
+  cursor() {
+    if (this.held) return 'grab';
+    if (this.pending) return this.pending.stroking ? 'pet' : 'grab';
+    if (this.hover && this.enabled) return 'open';
+    return null;
+  }
+
   /** Ray-pick the best hamster under the pointer (generous radius). */
   pick(p) {
     if (!this.camera) return null;

@@ -1,5 +1,5 @@
 // Game state: shape per docs/ARCHITECTURE.md + save/load. Pure logic, runs in node too.
-import { BREEDS, FRIENDS, HAMSTER_NAMES, FOODS, TREATS, MEDICINE, ITEMS, STARTER_ITEMS } from './data.js';
+import { BREEDS, FRIENDS, HAMSTER_NAMES, FOODS, DRINKS, TOOLS, TREATS, MEDICINE, ITEMS, STARTER_ITEMS } from './data.js';
 
 export const SAVE_KEY = 'hamsterfeinde_save_v1';
 export const STATE_VERSION = 1;
@@ -116,6 +116,8 @@ function defaultState() {
     hamsters: [],
     inventory: {
       food: zeroMap(FOODS),
+      drinks: zeroMap(DRINKS),
+      tools: zeroMap(TOOLS),
       treats: zeroMap(TREATS),
       medicine: zeroMap(MEDICINE),
       items: zeroMap(ITEMS),
@@ -125,7 +127,9 @@ function defaultState() {
     stats: { thrown: 0, petted: 0, earned: 0, deaths: 0, windowThrows: 0 },
     settings: { muted: false, volume: 0.8 },
   };
-  s.inventory.food.seeds = 5;
+  s.inventory.food.seeds = 5;          // basic pellets
+  s.inventory.drinks.water = 3;
+  s.inventory.tools.brush = 5;          // one brush (5 cleanings); old saves get it too         // (saves from before bought water get these too)
   s.inventory.treats.yogurt_drop = 2;
   for (const it of STARTER_ITEMS) s.cage.items.push({ uid: 'i_' + uid(), type: it.type, x: it.x, z: it.z, rot: it.rot });
   return s;

@@ -60,9 +60,9 @@ export const BREEDS = {
 // Bowl foods. `portions` = number of full bowl fills you get per purchase.
 // `effect` = stat change per SERVING; one serving = 0.1 of a full bowl (a full bowl = 10 servings).
 export const FOODS = {
-  seeds: {
-    name: 'Seed Mix', desc: 'Classic crunchy seed mix. Cheap, filling, a little boring.',
-    price: 8, portions: 5, icon: 'seeds',
+  seeds: {   // id kept for old saves: this is the basic pellet food
+    name: 'Basic Pellets', desc: 'Plain everyday hamster pellets. Cheap, filling, a little boring.',
+    price: 8, portions: 5, icon: 'pellets',
     effect: { hunger: 18, thirst: 0, happiness: 0.4, hp: 0 },
   },
   pellets: {
@@ -84,6 +84,22 @@ export const FOODS = {
     name: 'Premium Feast', desc: 'Gourmet blend with nuts, herbs and dried mealworms. The good stuff.',
     price: 35, portions: 5, icon: 'premium',
     effect: { hunger: 24, thirst: 2, happiness: 2.5, hp: 1 },
+  },
+};
+
+// Drinks: one portion refills the water bottle once.
+export const DRINKS = {
+  water: {
+    name: 'Fresh Water', desc: 'A jug of clean water. One jug fills the bottle once.',
+    price: 4, portions: 3, icon: 'water',
+  },
+};
+
+// Cleaning tools. `portions` = cleanings you get per purchase (it wears out).
+export const TOOLS = {
+  brush: {
+    name: 'Cleaning Brush', desc: 'Scrub the cage floor with it: drag it over the dirty spots. Wears out after 5 cleanings.',
+    price: 10, portions: 5, icon: 'brush',
   },
 };
 

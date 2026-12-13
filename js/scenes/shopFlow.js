@@ -4,7 +4,7 @@ import { sfx } from '../audio/audio.js';
 import { state, saveGame, makeHamster } from '../game/state.js';
 import * as sim from '../game/sim.js';
 import { addMoney, canAfford } from '../game/economy.js';
-import { BREEDS, FOODS, TREATS, MEDICINE, ITEMS, CAGES, FLOORS, HAMSTER_NAMES } from '../game/data.js';
+import { BREEDS, FOODS, DRINKS, TOOLS, TREATS, MEDICINE, ITEMS, CAGES, FLOORS, HAMSTER_NAMES } from '../game/data.js';
 
 
 function homeCount() {
@@ -24,7 +24,10 @@ function buildTabs() {
     },
     {
       id: 'food', label: 'Food', icon: 'food',
-      items: Object.entries(FOODS).map(([id, f]) => ({ id, kind: 'food', name: f.name, desc: f.desc, price: f.price, icon: f.icon || 'food', note: `Have: ${inv.food?.[id] || 0}` })),
+      items: [
+        ...Object.entries(FOODS).map(([id, f]) => ({ id, kind: 'food', name: f.name, desc: `${f.desc} (${f.portions} bowls)`, price: f.price, icon: f.icon || 'food', note: `Have: ${inv.food?.[id] || 0}` })),
+        ...Object.entries(DRINKS).map(([id, d]) => ({ id, kind: 'drink', name: d.name, desc: `${d.desc} (${d.portions} jugs)`, price: d.price, icon: d.icon || 'water', note: `Have: ${inv.drinks?.[id] || 0}` })),
+      ],
     },
     {
       id: 'treats', label: 'Treats', icon: 'treat',
@@ -32,7 +35,10 @@ function buildTabs() {
     },
     {
       id: 'care', label: 'Care', icon: 'medicine',
-      items: Object.entries(MEDICINE).map(([id, f]) => ({ id, kind: 'medicine', name: f.name, desc: f.desc, price: f.price, icon: f.icon || 'medicine', note: `Have: ${inv.medicine?.[id] || 0}` })),
+      items: [
+        ...Object.entries(TOOLS).map(([id, t]) => ({ id, kind: 'tool', name: t.name, desc: t.desc, price: t.price, icon: t.icon, note: `Cleanings left: ${inv.tools?.[id] || 0}` })),
+        ...Object.entries(MEDICINE).map(([id, f]) => ({ id, kind: 'medicine', name: f.name, desc: f.desc, price: f.price, icon: f.icon || 'medicine', note: `Have: ${inv.medicine?.[id] || 0}` })),
+      ],
     },
     {
       id: 'items', label: 'Items', icon: 'build',

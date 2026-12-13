@@ -761,9 +761,10 @@ class HamsterModel {
     this.eyes = [];
 
     // highlight arrow
-    const arrow = new THREE.Mesh(G.arrow(), basic({ color: '#ffe030' }));
-    const edge = new THREE.Mesh(G.arrow(), basic({ color: '#8a4a00' }));
-    edge.scale.setScalar(1.3); edge.position.y = 0.025;
+    // bright: unlit, no fog, no tone mapping; a thin dark outline drawn behind it
+    const arrow = new THREE.Mesh(G.arrow(), new THREE.MeshBasicMaterial({ color: '#fff35c', fog: false, toneMapped: false }));
+    const edge = new THREE.Mesh(G.arrow(), new THREE.MeshBasicMaterial({ color: '#3a2b35', fog: false, toneMapped: false, side: THREE.BackSide }));
+    edge.scale.setScalar(1.14); edge.position.y = 0.01;
     const ag = new THREE.Group(); ag.add(edge, arrow); ag.visible = false;
     ag.position.y = this.height + 0.35; root.add(ag); this.arrow = ag;
 

@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>cursors</title>
+<style>
+  body { margin: 0; font: 14px sans-serif; background: #f4ecd8; display: flex; flex-wrap: wrap; gap: 10px; padding: 10px; }
+  .c { width: 150px; height: 150px; display: grid; place-items: center; border: 2px solid #3a2b35; border-radius: 10px; position: relative; }
+  .c:nth-child(even) { background: #4a6b3a; color: #fff; }
+  .c i { position: absolute; bottom: 4px; left: 0; right: 0; text-align: center; font-style: normal; }
+  .big { width: 128px; height: 128px; image-rendering: pixelated; }
+</style>
+</head>
+<body>
+<script type="module">
+  import { initCursors, CURSOR_NAMES } from '../js/ui/cursor.js';
+  initCursors();
+  const st = getComputedStyle(document.documentElement);
+  for (const n of CURSOR_NAMES) {
+    const d = document.createElement('div');
+    d.className = 'c';
+    d.style.cursor = `var(--cur-${n})`;
+    const url = st.getPropertyValue(`--cur-${n}`).match(/url\("([^"]+)"\)/)[1];
+    d.innerHTML = `<img class="big" src="${url}"><i>${n}</i>`;
+    document.body.appendChild(d);
+  }
+  document.title = 'cursors ready';
+</script>
+</body>
+</html>

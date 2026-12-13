@@ -114,7 +114,7 @@ const BUILD = {
     pel.userData.keep = true;           // food stays procedural (fill level / food colours)
     g.add(pel);
     const FOOD_COLS = {
-      seeds: ['#3a3634', '#ece4cc', '#e0b83a', '#8a6a3a', '#5aa040'],
+      seeds: ['#b8844e', '#9a6a3a', '#c99a5e', '#a87444'],   // basic pellets
       pellets: ['#a87444', '#8a5a30', '#c08a50', '#9a6a3a'],
       veggies: ['#ec7a20', '#58b844', '#f0d040', '#3a9a3a'],
       fruit: ['#e03448', '#f0a020', '#88c440', '#f4e070'],

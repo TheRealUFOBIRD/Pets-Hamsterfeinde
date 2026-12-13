@@ -55,7 +55,7 @@ export function makeCornerButton(text, onClick, variant = 'lime') {
   if (getComputedStyle(b).borderRadius === '0px') {
     Object.assign(b.style, {
       font: 'bold 18px Fredoka, sans-serif', padding: '10px 22px', borderRadius: '14px',
-      border: '3px solid #3b5a3e', background: '#c8f2b0', color: '#24402a', boxShadow: '0 4px 0 #3b5a3e', cursor: 'pointer',
+      border: '3px solid #3b5a3e', background: '#c8f2b0', color: '#24402a', boxShadow: '0 4px 0 #3b5a3e', cursor: 'var(--cur-point, pointer)',
     });
   }
   return b;
@@ -225,8 +225,17 @@ export class PettingScene {
     return true;
   }
 
+  /** Mouse cursor: open hand over the hamster, petting hand while stroking, fist while squeezing. */
+  cursor() {
+    if (this.ended || this.fling) return 'arrow';
+    if (this.squeezing) return 'grab';
+    if (this.down) return this.down.onHam || this.down.over ? 'pet' : 'arrow';
+    return this.hoverHam ? 'open' : 'arrow';
+  }
+
   pointerMove(p) {
     const d = this.down;
+    if (!d && !this.ended && !this.fling) this.hoverHam = !!this._hit(p);
     if (!d || this.ended || this.fling) return;
     const t = p.time ?? performance.now() / 1000;
     this.samples.push({ x: p.x, y: p.y, t });
@@ -297,7 +306,12 @@ export class PettingScene {
     const now = this.time;
     if (q > 0 && !res.annoyed) {
       this.result.good++;
-      if (now - this.lastHeart > 0.25) { this.lastHeart = now; this._fx('hearts', head); }
+      if (now - this.lastHeart > 0.25) {
+        this.lastHeart = now;
+        const body = this.hamRoot.localToWorld(new THREE.Vector3(0, 0.35 * this.s, 0));
+        try { this.fx?.coinBurst(body, 7, Math.max(0.6, Math.min(1.6, this.s))); } catch (e) { console.error(e); }
+        playSfx('coin', { rate: rnd(1.1, 1.5), volume: 0.5 });
+      }
       if (now - this.lastRub > 0.15) { this.lastRub = now; playSfx('pet_rub', { rate: rnd(0.9, 1.1) }); }
       if (Math.random() < 0.35) playSfx('squeak_happy', { rate: rnd(1.25, 1.6), volume: 0.6 }, 0.3);
       if (!this.zapT) { this._expr('happy'); this.reactT = 1.2; }

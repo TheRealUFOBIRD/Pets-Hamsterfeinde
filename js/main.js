@@ -12,6 +12,9 @@ import { CageScene } from './scenes/cageScene.js';
 import { TravelScene } from './world/travelScene.js';
 import { preloadItemModels } from './gfx/items.js';
 import { preloadCageModels } from './gfx/cage.js';
+import { initCursors, setCanvasCursor } from './ui/cursor.js';
+
+initCursors(canvas);
 
 let playing = false; // sim runs only once a game is loaded
 let homeScene = null;
@@ -138,6 +141,7 @@ async function visitFriend() {
     friendId,
     direction: 'there',
     onArrive: (res) => arriveAtFriend(friendId, bring, res),
+    onCancel: (res) => { applyTripResult(res); game.saveGame(); goHome(); ui.toast('You turned around and drove back home.', 'info'); },
   }));
 }
 
@@ -262,6 +266,9 @@ function frame(now) {
   if (top) {
     top.update(dt);
     top.render(renderer);
+    let cur = 'arrow';
+    try { cur = top.cursor?.() || 'arrow'; } catch (e) { /* never break the loop for a cursor */ }
+    setCanvasCursor(cur);
   }
 }
 requestAnimationFrame(frame);
@@ -308,7 +315,12 @@ window.addEventListener('keydown', (e) => {
 });
 window.addEventListener('keyup', (e) => { if (!typing(e)) scenes.top()?.keyUp?.(e); });
 window.addEventListener('blur', () => scenes.top()?.keyUp?.({ blur: true }));
-canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+// no browser right-click menu anywhere in the game (right-click is a game action);
+// text fields keep it so names can still be pasted
+document.addEventListener('contextmenu', (e) => {
+  if (e.target.closest?.('input, textarea, [contenteditable="true"]')) return;
+  e.preventDefault();
+});
 
 // debug handle
 window.__hamster = { game, scenes };
