@@ -595,7 +595,7 @@ canvas#game {
   background: rgba(36, 24, 44, 0.45);
   pointer-events: auto;
   animation: fadeIn 0.2s ease-out both;
-  z-index: 30;
+  z-index: 55;   /* above the title screen (50), so "Start over?" is visible */
 }
 .modal-layer.out { animation: fadeOut 0.22s ease-in both; }
 .modal-layer.out > * { animation: popOut 0.2s ease-in both !important; }
