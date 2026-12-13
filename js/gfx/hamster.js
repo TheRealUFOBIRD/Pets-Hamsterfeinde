@@ -376,6 +376,9 @@ const whiskerMats = {};
 const whiskerMat = (c) => whiskerMats[c] || (whiskerMats[c] = new THREE.LineBasicMaterial({ color: c, transparent: true, opacity: 0.55 }));
 
 // ------------------------------------------------------------------ pose + animations
+// Poses are evaluated every frame (no frame stepping) and every switch between animations is
+// cross-faded (see HamsterModel._applyPose). Motion is eased: heads glance and settle, paws move
+// in arcs, nothing teleports between random values.
 function defaultPose(p) {
   p.x = 0; p.y = 0; p.z = 0; p.pitch = 0; p.yaw = 0; p.roll = 0;
   p.sx = 1; p.sy = 1; p.sz = 1; p.rear = 0;
@@ -385,102 +388,142 @@ function defaultPose(p) {
   p.earBack = 0; p.earFlick = 0; p.nose = 1; p.whisk = 0; p.teeth = false; p.move = 1;
   return p;
 }
+const POSE_KEYS = Object.keys(defaultPose({})).filter((k) => k !== 'teeth');
+const ANGLE_KEYS = new Set(['pitch', 'yaw', 'roll']);
+const wrapA = (a) => a - Math.round(a / (2 * PI)) * 2 * PI;
+
+const ease = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
+const bump = (x) => (x <= 0 || x >= 1 ? 0 : Math.sin(PI * x));              // 0 → 1 → 0
+const vk = (k, salt) => hash1(k * 1.37 + salt * 17.13) - 0.5;               // -0.5..0.5 per segment
+/** Glance: holds a random value per segment of `period` s, easing to the next one in the first `move` part. */
+function glance(t, period, salt, move = 0.28) {
+  const u = t / period, k = Math.floor(u), f = u - k;
+  return lerp(vk(k - 1, salt), vk(k, salt), ease(f / move));
+}
+/** Occasional event: 1 inside a random fraction of segments, eased in/out. */
+function sometimes(t, period, salt, chance, len = 0.5) {
+  const u = t / period, k = Math.floor(u), f = u - k;
+  if (vk(k, salt) + 0.5 > chance) return 0;
+  return bump(Math.min(1, f / len));
+}
+/** Sniffing nose + whiskers (fast smooth twitch). */
+function sniffing(p, t, amt = 1) {
+  const s = Math.max(0, Math.sin(t * 27));
+  p.nose = 1 + 0.16 * s * amt; p.whisk = (0.16 * s - 0.03) * amt; p.hx = 0.003 * s * amt;
+}
+function mixInto(p, a, w) { for (const k in a) if (typeof a[k] === 'number') p[k] = lerp(p[k], a[k], w); }
 
 const ANIMS = {
   idle: {
     loop: true, cycle: 3.2,
     fn(t, p, m) {
-      p.sy = 1 + 0.012 * S(t * 4.5);
-      const k = Math.floor(t / 1.4 + m.seedOff);
-      p.hy = (hash1(k) - 0.5) * 0.7; p.hp = (hash1(k * 3.1) - 0.5) * 0.25; p.hr = (hash1(k * 1.7) - 0.5) * 0.12;
-      if (hash1(k * 7.3) > 0.4) { const tw = Math.floor(t * 15) % 3 === 0; p.nose = tw ? 1.15 : 1; p.whisk = tw ? 0.12 : 0; }
-      if (hash1(k * 5.7) > 0.75 && (t % 1.4) < 0.14) p.earFlick = 0.5;
+      const ts = t + m.seedOff * 7;
+      p.sy = 1 + 0.012 * S(t * 4.5); p.sx = 1 - 0.006 * S(t * 4.5);
+      p.hy = glance(ts, 1.7, 1) * 0.75; p.hp = glance(ts, 1.7, 2) * 0.28 - 0.02; p.hr = glance(ts, 1.7, 3) * 0.14;
+      sniffing(p, t, sometimes(ts, 1.7, 4, 0.6, 0.9));
+      p.earFlick = 0.5 * sometimes(ts, 2.3, 5, 0.25, 0.12);
+      p.fl = p.fr = 0.04 * S(t * 4.5);
     },
   },
   walk: {
-    loop: true, cycle: 1.6,
+    loop: true, cycle: 1.6, blendIn: 0.18,
     fn(t, p, m) {
+      // stop-and-go like a real hamster: a short dash of steps, then a sniffing pause
       const cyc = 1.6, lt = (t + m.seedOff) % cyc;
-      const paused = lt > 1.2;
-      if (paused) { p.move = 0; p.hp = -0.12; p.hy = (hash1(Math.floor((t + m.seedOff) / cyc)) - 0.5) * 0.6; const tw = Math.floor(t * 15) % 2; p.nose = tw ? 1.15 : 1; p.whisk = tw * 0.12; return; }
+      const w = lt < 1.1 ? ease(lt / 0.12) : 1 - ease((lt - 1.1) / 0.16);
+      p.move = w;
       const ph = t * 19;
-      p.fl = 0.45 * S(ph); p.fr = -0.45 * S(ph); p.hl = -0.45 * S(ph); p.hrr = 0.45 * S(ph);
-      p.roll = 0.025 * S(ph); p.yaw = 0.02 * S(ph); p.y = 0.006 * A(S(ph));
-      p.hp = 0.04; p.hy = -0.03 * S(ph);
+      p.fl = 0.5 * S(ph) * w; p.fr = -0.5 * S(ph) * w; p.hl = -0.5 * S(ph) * w; p.hrr = 0.5 * S(ph) * w;
+      p.extF = 1 + 0.08 * A(C(ph)) * w; p.extH = 1 + 0.08 * A(C(ph)) * w;
+      p.roll = 0.03 * S(ph) * w; p.yaw = 0.025 * S(ph) * w; p.y = 0.008 * A(S(ph)) * w;
+      p.rear = 0.03 * S(ph * 2) * w;
+      const look = glance(t + m.seedOff * 5, cyc, 6, 0.4);
+      p.hp = lerp(-0.12, 0.05 + 0.03 * S(ph * 2), w); p.hy = lerp(look * 0.8, -0.04 * S(ph), w);
+      sniffing(p, t, 1 - w);
     },
   },
   run: {
-    loop: true, cycle: 0.4,
+    loop: true, cycle: 0.45, blendIn: 0.15,
     fn(t, p) {
-      const ph = t * 30;
-      p.fl = 0.55 * S(ph); p.fr = -0.55 * S(ph); p.hl = -0.6 * S(ph); p.hrr = 0.6 * S(ph);
-      p.sz = 1.07; p.sy = 0.96; p.y = 0.01 * A(S(ph)); p.roll = 0.02 * S(ph);
-      p.hp = 0.12; p.earBack = 0.5;
+      // bounding gallop: front pair and hind pair, spine flexing between them
+      const ph = t * 27;
+      p.fl = 0.65 * S(ph); p.fr = 0.65 * S(ph + 0.45); p.hl = -0.7 * S(ph + 0.35); p.hrr = -0.7 * S(ph + 0.8);
+      p.extF = 1.05 + 0.1 * C(ph); p.extH = 1.05 + 0.12 * C(ph + 0.4);
+      p.rear = 0.1 * S(ph + 1.6); p.pitch = 0.04 * S(ph + 1.2);
+      p.sz = 1.05 + 0.03 * S(ph + 1.6); p.sy = 0.96; p.y = 0.014 * (0.5 + 0.5 * S(ph * 2 - 0.6));
+      p.hp = 0.1 - 0.05 * S(ph + 1.6); p.earBack = 0.55;
     },
   },
   sniff: {
     loop: true, cycle: 1.6,
     fn(t, p, m) {
-      const k = Math.floor(t / 0.55 + m.seedOff);
-      p.hy = (hash1(k) - 0.5) * 0.8; p.hp = -0.05 - hash1(k * 2.1) * 0.3;
-      if (hash1(k * 4.3) > 0.7) { p.rear = -0.3; p.hp -= 0.1; }
-      const tw = Math.floor(t * 15) % 2;
-      p.nose = tw ? 1.2 : 0.95; p.whisk = tw ? 0.18 : -0.05; p.hx = tw ? 0.004 : 0;
+      const ts = t + m.seedOff * 3;
+      p.hy = glance(ts, 0.6, 7, 0.35) * 0.9; p.hp = -0.1 + glance(ts, 0.6, 8, 0.35) * 0.35;
+      const up = sometimes(ts, 1.3, 9, 0.35, 1);
+      p.rear = -0.35 * up; p.hp -= 0.12 * up; p.fl = p.fr = -0.4 * up;
+      sniffing(p, t, 1);
     },
   },
   eat: {
     loop: true, cycle: 1.5,
     fn(t, p) {
-      p.rear = -0.75; p.hp = 0.45;
-      p.fl = -1.75; p.fr = -1.75; p.splayF = -0.35; p.extF = 1.3;
-      const f = Math.floor(t * 15);
-      p.hyo = f % 2 ? 0.006 : -0.004; p.nose = f % 2 ? 1.1 : 1;
+      // sits up, paws at the mouth turning the food, jaw chewing, cheeks slowly filling
+      p.rear = -0.75; p.hp = 0.45 + 0.05 * S(t * 2.1);
+      const turn = S(t * 5);
+      p.fl = -1.75 + 0.12 * turn; p.fr = -1.75 - 0.12 * turn; p.splayF = -0.35; p.extF = 1.3;
+      p.hyo = 0.005 * S(t * 23); p.hr = 0.05 * S(t * 1.3);
+      p.nose = 1 + 0.06 * Math.max(0, S(t * 23));
       p.cheek = 1 + Math.min(0.08, t * 0.03);
+      p.sy = 1 + 0.008 * S(t * 4.5);
     },
   },
   drink: {
     loop: true, cycle: 1.2,
     fn(t, p) {
-      p.rear = -0.4; p.hp = -0.55; p.fl = p.fr = -0.5;
-      p.hyo = Math.floor(t * 15) % 3 === 0 ? 0.008 : 0;
+      // reaches up to the spout and licks it
+      p.rear = -0.42; p.hp = -0.55 + 0.04 * S(t * 3); p.fl = p.fr = -0.5; p.extF = 1.1;
+      const lick = Math.max(0, S(t * 17));
+      p.hyo = 0.007 * lick; p.hx = 0.004 * lick; p.nose = 1 + 0.05 * lick;
     },
   },
   sleep: {
-    loop: true, cycle: 3, expr: 'sleep',
+    loop: true, cycle: 3, expr: 'sleep', blendIn: 0.9,
     fn(t, p) {
       const br = 0.022 * S(t * 2.1);
       p.sz = 0.8; p.sy = 1.05 + br; p.sx = 1.04 + br * 0.5; p.y = -0.01;
-      p.rear = 0.25; p.hp = 1.0; p.hy = 0.25; p.hr = 0.2;
+      p.rear = 0.25; p.hp = 1.0 + 0.03 * S(t * 2.1); p.hy = 0.25; p.hr = 0.2;
       p.extF = 0.3; p.extH = 0.4; p.earBack = 1;
+      p.whisk = 0.05 * sometimes(t, 4, 10, 0.3, 0.2);
     },
   },
   groom: {
     loop: true, cycle: 3.5, expr: 'squint',
     fn(t, p) {
-      const lt = t % 3.5, f = Math.floor(t * 15);
-      if (lt < 2.4) {
-        p.rear = -1.0; p.hp = 0.75 + (f % 2 ? 0.06 : -0.02); p.hr = 0.1 * S(t * 3);
-        p.fl = -2.3 + (f % 2 ? 0.25 : -0.1); p.fr = -2.3 + (f % 2 ? -0.1 : 0.25); p.splayF = -0.45; p.extF = 1.3;
-        p.earBack = f % 4 < 2 ? 0.4 : 0.1;
-      } else { // lick flank
-        p.rear = -0.15; p.hy = 1.2; p.hp = 0.45; p.hr = 0.3; p.hyo = f % 2 ? 0.006 : 0;
-        p.fl = -0.3; p.splayF = 0.1;
-      }
+      // face wash (paws circling over the face) then a lick of the flank, cross-faded
+      const lt = t % 3.5;
+      const wB = lt < 2.25 ? 0 : lt < 2.55 ? ease((lt - 2.25) / 0.3) : lt < 3.25 ? 1 : 1 - ease((lt - 3.25) / 0.25);
+      const c = t * 13;
+      p.rear = -1.0; p.hp = 0.75 + 0.07 * S(c); p.hr = 0.12 * S(t * 3);
+      p.fl = -2.25 + 0.28 * S(c); p.fr = -2.25 + 0.28 * S(c + PI); p.splayF = -0.45 + 0.08 * C(c); p.extF = 1.3;
+      p.earBack = 0.25 + 0.2 * S(c);
+      mixInto(p, { rear: -0.15, hy: 1.2, hp: 0.45 + 0.05 * S(t * 15), hr: 0.3, hyo: 0.005 * Math.max(0, S(t * 15)), fl: -0.3, fr: 0, splayF: 0.1, extF: 1, earBack: 0.1 }, wB);
     },
   },
   wheel: null,
   held: {
-    loop: true, cycle: 2.2,
+    loop: true, cycle: 2.2, blendIn: 0.3,
     fn(t, p) {
-      const ph = t * 9;
+      // dangling: slow paddling, looking around
+      const ph = t * 7;
       p.roll = 0.08 * S(t * 2.8); p.yaw = 0.06 * S(t * 2.1); p.pitch = 0.08;
-      p.fl = 0.5 * S(ph); p.fr = -0.5 * S(ph); p.hl = -0.45 * S(ph + 1); p.hrr = 0.45 * S(ph + 1);
-      p.extF = 1.5; p.extH = 1.5; p.splayF = 0.25; p.splayH = 0.2;
-      p.hy = 0.35 * S(t * 1.3); p.hp = -0.1;
+      p.fl = 0.45 * S(ph); p.fr = -0.45 * S(ph); p.hl = -0.4 * S(ph + 1); p.hrr = 0.4 * S(ph + 1);
+      p.extF = 1.45 + 0.08 * S(ph * 0.5); p.extH = 1.5; p.splayF = 0.25; p.splayH = 0.2;
+      p.hy = 0.4 * glance(t, 1.2, 11, 0.4); p.hp = -0.1 + 0.15 * glance(t, 1.2, 12, 0.4);
+      sniffing(p, t, 0.6);
     },
   },
   struggle: {
-    loop: true, cycle: 0.8, expr: 'squint',
+    loop: true, cycle: 0.8, expr: 'squint', blendIn: 0.12,
     fn(t, p) {
       const ph = t * 16;
       p.roll = 0.22 * S(t * 11); p.yaw = 0.18 * S(t * 8); p.pitch = 0.08 * S(t * 6);
@@ -491,101 +534,109 @@ const ANIMS = {
     },
   },
   fly: {
-    loop: true, cycle: 1, expr: 'scared',
+    loop: true, cycle: 1, expr: 'scared', blendIn: 0.12,
     fn(t, p) {
-      p.fl = -0.5; p.fr = -0.5; p.hl = 0.6; p.hrr = 0.6; p.extF = 1.5; p.extH = 1.5;
+      p.fl = -0.5 + 0.1 * S(t * 9); p.fr = -0.5 + 0.1 * S(t * 9 + 1); p.hl = 0.6; p.hrr = 0.6; p.extF = 1.5; p.extH = 1.5;
       p.splayF = 0.55 + 0.05 * S(t * 4); p.splayH = 0.5 + 0.05 * S(t * 4 + 1);
       p.hp = -0.2; p.earBack = 1; p.roll = 0.05 * S(t * 3);
     },
   },
   tumble: {
-    loop: true, cycle: 0.6, expr: 'closed',
+    loop: true, cycle: 0.6, expr: 'closed', blendIn: 0.1,
     fn(t, p) {
       p.pitch = t * 11; p.sz = 0.8; p.sy = 1.05; p.sx = 1.03;
       p.rear = 0.3; p.hp = 1.0; p.extF = 0.4; p.extH = 0.5; p.earBack = 1;
     },
   },
   dazed: {
-    loop: true, cycle: 2, expr: 'half',
+    loop: true, cycle: 2, expr: 'half', blendIn: 0.35,
     fn(t, p) {
       p.hr = 0.18 * S(t * 3.5); p.hp = 0.15 + 0.1 * C(t * 3.5); p.hy = 0.15 * S(t * 1.7);
       p.roll = 0.05 * S(t * 3.5 + 1); p.y = -0.01; p.splayF = 0.15; p.splayH = 0.15; p.earBack = 0.6;
+      p.sy = 0.97 + 0.01 * S(t * 3.5);
     },
   },
   hurt: {
-    loop: false, dur: 0.6, expr: 'closed',
+    loop: false, dur: 0.65, expr: 'closed', blendIn: 0.05,
     fn(t, p) {
-      if (t < 0.14) { p.sy = 0.93; p.sx = 1.03; p.z = -0.04; p.hp = 0.35; p.earBack = 1; p.extF = 0.6; }
-      else {
-        const d = Math.max(0, 1 - (t - 0.14) / 0.4);
-        p.x = (Math.floor(t * 15) % 2 ? 0.008 : -0.008) * d; p.earBack = d; p.hp = 0.2 * d;
-      }
+      // flinch, then a shiver that fades out
+      const k = t < 0.1 ? ease(t / 0.1) : 1 - ease((t - 0.1) / 0.5);
+      p.sy = 1 - 0.08 * k; p.sx = 1 + 0.03 * k; p.z = -0.04 * k; p.hp = 0.35 * k; p.earBack = k; p.extF = 1 - 0.4 * k;
+      p.x = 0.009 * S(t * 70) * (1 - ease(t / 0.6)) * (t > 0.1 ? 1 : 0);
     },
   },
   happy: {
     loop: true, cycle: 2.6, expr: 'half',
     fn(t, p, m) {
       const lt = (t + m.seedOff) % 2.6;
-      p.sy = 0.95 + 0.012 * S(t * 3); p.sx = 1.03; p.y = -0.005; p.earBack = -0.1;
-      if (lt < 0.2) { // popcorn twitch
-        const f = Math.floor(lt * 15);
-        p.y = f === 0 ? 0.07 : f === 1 ? 0.04 : 0; p.yaw = f < 2 ? 0.25 : 0; p.roll = f === 0 ? 0.12 : 0;
-        p.extH = f < 2 ? 1.3 : 1; p.sy = 1;
+      p.sy = 0.96 + 0.012 * S(t * 3); p.sx = 1.03; p.y = -0.004; p.earBack = -0.1;
+      p.hy = 0.2 * glance(t, 1.3, 13); p.hp = 0.05;
+      if (lt < 0.4) { // popcorn hop: a quick twisting jump
+        const u = lt / 0.4, b = bump(u);
+        p.y = 0.08 * b; p.yaw = 0.35 * S(PI * u); p.roll = 0.14 * b; p.extH = 1 + 0.3 * b; p.sy = 1 + 0.04 * b; p.sx = 1;
       }
     },
   },
   scared: {
-    loop: true, cycle: 1, expr: 'scared',
+    loop: true, cycle: 1, expr: 'scared', blendIn: 0.1,
     fn(t, p) {
+      // flattened and trembling
       p.sy = 0.9; p.sx = 1.04; p.y = -0.012; p.z = -0.02; p.hp = 0.12; p.earBack = 1;
       p.extF = 0.6; p.extH = 0.6;
-      p.x = Math.floor(t * 15) % 2 ? 0.004 : -0.004;
+      p.x = 0.004 * S(t * 52); p.roll = 0.01 * S(t * 47);
+      p.hy = 0.25 * glance(t, 0.9, 14, 0.2);
     },
   },
   angry: {
-    loop: true, cycle: 1, expr: 'angry',
+    loop: true, cycle: 1, expr: 'angry', blendIn: 0.12,
     fn(t, p) {
-      p.rear = -0.95; p.hp = 0.75; p.earBack = 1; p.teeth = true;
-      p.fl = -1.6; p.fr = -1.6; p.splayF = 0.55; p.extF = 1.4;
-      p.x = Math.floor(t * 15) % 4 === 0 ? 0.004 : 0;
+      // up on the hind legs, paws out, teeth showing, tense shiver
+      p.rear = -0.95 + 0.03 * S(t * 9); p.hp = 0.75; p.earBack = 1; p.teeth = true;
+      p.fl = -1.6 + 0.08 * S(t * 11); p.fr = -1.6 - 0.08 * S(t * 11); p.splayF = 0.55; p.extF = 1.4;
+      p.x = 0.003 * S(t * 40); p.hy = 0.15 * glance(t, 0.8, 15, 0.2);
     },
   },
   play: {
-    loop: true, cycle: 1.8, expr: null,
+    loop: true, cycle: 1.8,
     fn(t, p, m) {
-      const k = Math.floor(t / 0.45 + m.seedOff);
-      p.yaw = (hash1(k) - 0.5) * 0.7; p.hy = (hash1(k * 2.7) - 0.5) * 0.6;
-      p.hp = -0.1; const ph = t * 19;
-      if (hash1(k * 5.1) > 0.4) { p.fl = 0.4 * S(ph); p.fr = -0.4 * S(ph); p.hl = -0.4 * S(ph); p.hrr = 0.4 * S(ph); }
-      else { p.rear = -0.35; p.fl = p.fr = -0.6; }
-      const tw = Math.floor(t * 15) % 2; p.nose = tw ? 1.15 : 1; p.whisk = tw * 0.12;
+      const ts = t + m.seedOff * 4;
+      p.yaw = glance(ts, 0.45, 16) * 0.7; p.hy = glance(ts, 0.45, 17) * 0.6;
+      p.hp = -0.1;
+      const ph = t * 19;
+      const u = ts / 0.9, f = u - Math.floor(u);
+      const want = vk(Math.floor(u), 18) > -0.1 ? 1 : 0, had = vk(Math.floor(u) - 1, 18) > -0.1 ? 1 : 0;
+      const w = lerp(had, want, ease(f / 0.3));           // 1 = scamper, 0 = rear up and bat at it
+      p.fl = lerp(-0.6, 0.4 * S(ph), w); p.fr = lerp(-0.6, -0.4 * S(ph), w);
+      p.hl = -0.4 * S(ph) * w; p.hrr = 0.4 * S(ph) * w; p.rear = -0.35 * (1 - w);
+      p.y = 0.008 * A(S(ph)) * w;
+      sniffing(p, t, 0.8);
     },
   },
   dead: {
-    loop: false, dur: 0.8, hold: true, expr: 'dead',
+    loop: false, dur: 0.9, hold: true, expr: 'dead', blendIn: 0.05,
     fn(t, p) {
-      const k = Math.min(1, t / 0.35);
+      const k = ease(t / 0.45);
       p.roll = PI * k; p.y = 0.04 * k;
       p.fl = p.fr = -0.35 * k; p.hl = p.hrr = 0.25 * k; p.extF = 1 + 0.5 * k; p.extH = 1 + 0.5 * k;
       p.splayF = 0.3 * k; p.splayH = 0.25 * k;
-      if (t > 0.55 && t < 0.68) p.hl = 0.6;
+      p.hl += 0.35 * bump((t - 0.5) / 0.25);              // a last twitch
       p.hp = -0.15 * k; p.earBack = 0.8 * k;
     },
   },
   sit: {
     loop: true, cycle: 2,
-    fn(t, p) {
-      p.rear = -0.95; p.hp = 0.7; p.fl = -1.4; p.fr = -1.4; p.splayF = -0.4; p.extF = 1.15;
-      const tw = Math.floor(t * 15) % 3 === 0; p.nose = tw ? 1.15 : 1; p.whisk = tw ? 0.12 : 0;
-      p.hy = 0.15 * S(Math.floor(t / 0.8) * 2.3);
+    fn(t, p, m) {
+      p.rear = -0.95 + 0.015 * S(t * 4.5); p.hp = 0.7 + 0.15 * glance(t + m.seedOff, 0.9, 19); p.fl = -1.4; p.fr = -1.4; p.splayF = -0.4; p.extF = 1.15;
+      p.hy = 0.35 * glance(t + m.seedOff, 0.9, 20);
+      sniffing(p, t, sometimes(t, 0.9, 21, 0.6, 1));
     },
   },
   stand: {
     loop: true, cycle: 2.4,
-    fn(t, p) {
-      p.rear = -1.3; p.hp = 1.0; p.hy = 0.55 * S(Math.floor(t / 1.0) * 2.1);
+    fn(t, p, m) {
+      p.rear = -1.3 + 0.02 * S(t * 4.5); p.hp = 1.0 + 0.12 * glance(t + m.seedOff, 1.1, 22); p.hy = 0.7 * glance(t + m.seedOff, 1.1, 23);
       p.fl = -0.5; p.fr = -0.5; p.extF = 1.3; p.splayF = -0.1;
-      const tw = Math.floor(t * 15) % 3 === 0; p.nose = tw ? 1.15 : 1; p.whisk = tw ? 0.12 : 0;
+      sniffing(p, t, 1);
     },
   },
   climb: {
@@ -599,14 +650,16 @@ const ANIMS = {
     },
   },
   angry_zap: {
-    loop: false, dur: 1.8, expr: 'angry', beats: [0, 0.6, 1.2],
+    loop: false, dur: 1.8, expr: 'angry', beats: [0, 0.6, 1.2], blendIn: 0.08,
     fn(t, p) {
-      const k = Math.min(2, Math.floor(t / 0.6));
-      const f = Math.floor((t - k * 0.6) * 15); // frame within the beat
+      // three sharp head jerks up and down (one per beat)
+      const k = Math.min(2, Math.floor(t / 0.6)), u = t - k * 0.6;
       p.rear = -0.45; p.hp = 0.3; p.earBack = 1; p.teeth = true;
       p.fl = p.fr = -1.2; p.splayF = 0.35; p.extF = 1.2;
-      if (f < 2) { p.hp = -0.55; p.rear = -0.62; }        // crisp snap up (2 frames)
-      else if (f === 2) { p.hp = 0.45; }                    // snap down, overshoot 1 frame
+      const up = u < 0.06 ? ease(u / 0.06) : u < 0.13 ? 1 : u < 0.2 ? 1 - 1.4 * ease((u - 0.13) / 0.07) : -0.4 * (1 - ease((u - 0.2) / 0.25));
+      p.hp = 0.3 + (up > 0 ? -0.85 * up : -0.375 * up);
+      p.rear = -0.45 - 0.17 * Math.max(0, up);
+      p.sy = 1 + 0.03 * Math.max(0, up);
     },
   },
 };
@@ -733,6 +786,8 @@ class HamsterModel {
       if (opts.onBeat) this.animOpts.onBeat = opts.onBeat;
       return;
     }
+    // cross-fade from whatever the body is doing right now
+    if (this._out) { this.blendFrom = { ...this._out }; this.blendT = 0; this.blendDur = opts.blend ?? def.blendIn ?? 0.25; }
     this.anim = name; this.animDef = def; this.animOpts = { ...(opts || {}) };
     this.animTime = 0; this.done = false; this.beatsFired = 0; this._lastQ = -1;
     this._applyExpression();
@@ -765,6 +820,18 @@ class HamsterModel {
     if (this.done && !def.hold) { def = ANIMS[this.animOpts.next] || ANIMS.idle; tt = this.animTime - (this.animDef.dur || 0); }
     else if (def.hold && def.dur) tt = Math.min(t, def.dur);
     def.fn(tt, p, this);
+    // blend from the previous animation's last pose
+    if (this.blendFrom && this.blendT < this.blendDur) {
+      const w = ease(this.blendT / this.blendDur), F = this.blendFrom;
+      for (const k of POSE_KEYS) {
+        const from = ANGLE_KEYS.has(k) ? p[k] - wrapA(p[k] - F[k]) : F[k];
+        p[k] = lerp(from, p[k], w);
+      }
+      if (w < 0.5) p.teeth = F.teeth;
+    } else this.blendFrom = null;
+    this._out = this._out || {};
+    for (const k of POSE_KEYS) this._out[k] = p[k];
+    this._out.teeth = p.teeth;
     this.moveFactor = p.move;
     const rig = this.rig;
     rig.position.set(p.x, 0.22 + p.y, p.z);
@@ -787,7 +854,7 @@ class HamsterModel {
 
   update(dt) {
     dt = Math.min(dt, 0.1);
-    this.time += dt; this.animTime += dt;
+    this.time += dt; this.animTime += dt; this.blendT = (this.blendT || 0) + dt;
     const def = this.animDef, o = this.animOpts;
     if (def.beats) {
       while (this.beatsFired < def.beats.length && this.animTime >= def.beats[this.beatsFired]) {
@@ -799,7 +866,7 @@ class HamsterModel {
     if (!this.done && dur != null && this.animTime >= dur) {
       const cb = o.onDone; o.onDone = null;
       if (def.loop) o.duration = Infinity;
-      else { this.done = true; this._lastQ = -1; }
+      else { this.done = true; this._lastQ = -1; if (!def.hold && this._out) { this.blendFrom = { ...this._out }; this.blendT = 0; this.blendDur = 0.3; } }
       this._lastExpr = null; this._applyExpression();
       try { cb?.(); } catch (e) { console.error(e); }
       if (!def.loop && o.next && ANIMS[o.next] && this.animOpts === o) this.setAnim(o.next);
@@ -807,8 +874,7 @@ class HamsterModel {
     const gq = Math.floor(this.time * 15);
     const blink = ((gq + Math.floor(this.seedOff * 20)) % 55) < 2;
     this._applyExpression(blink);
-    const q = qt(this.animTime);
-    if (q !== this._lastQ) { this._lastQ = q; this._applyPose(q); }
+    this._applyPose(this.animTime);            // every frame: smooth motion
     if (this.highlight) {
       const tq = qt(this.time);
       this.arrow.position.y = this.height + 0.35 + 0.08 * Math.abs(Math.sin(tq * 5));
