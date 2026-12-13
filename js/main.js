@@ -314,11 +314,41 @@ function adaptQuality(rawDt) {
   else if (perf.fast > 6 && scale < 1) { setRenderScale(scale + 0.1); perf.fast = 0; }
 }
 
+// F3: performance readout (fps, slow frames, where the time goes, render size, scene size)
+const stats = { on: false, el: null, frames: [], upd: 0, ren: 0, n: 0, t: 0 };
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'F3') return;
+  e.preventDefault();
+  stats.on = !stats.on;
+  if (!stats.el) {
+    stats.el = document.createElement('pre');
+    stats.el.style.cssText = 'position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:9999;margin:0;padding:6px 9px;font:12px/1.35 monospace;color:#fff;background:rgba(20,16,30,0.78);border-radius:6px;pointer-events:none;white-space:pre';
+    document.body.appendChild(stats.el);
+  }
+  stats.el.style.display = stats.on ? '' : 'none';
+});
+function showStats(rawDt) {
+  stats.frames.push(rawDt * 1000); stats.t += rawDt;
+  if (stats.t < 0.5) return;
+  const f = stats.frames.slice().sort((a, b) => a - b);
+  const avg = f.reduce((a, b) => a + b, 0) / f.length;
+  const q = getLookQuality(), top = scenes.top();
+  const ham = top?.entities?.length ?? '-', items = top?.cage?.items?.length ?? '-';
+  stats.el.textContent =
+    `${(1000 / avg).toFixed(0)} fps   avg ${avg.toFixed(1)} ms   worst ${f[f.length - 1].toFixed(0)} ms\n` +
+    `update ${(stats.upd / stats.n).toFixed(2)} ms   render(cpu) ${(stats.ren / stats.n).toFixed(2)} ms\n` +
+    `canvas ${renderer.domElement.width}x${renderer.domElement.height}   scale ${getRenderScale().toFixed(2)}   dpr ${devicePixelRatio}\n` +
+    `calls ${stats.calls}   tris ${stats.tris}   hamsters ${ham}   items ${items}\n` +
+    `shadows ${q.shadows ? 'on' : 'off'}   ao ${q.ao ? 'on' : 'off'}   bars ${q.barShadows ? 'on' : 'off'}   ${top?.constructor?.name || ''}`;
+  stats.frames.length = 0; stats.t = 0; stats.upd = 0; stats.ren = 0; stats.n = 0;
+}
+
 function frame(now) {
   requestAnimationFrame(frame);
   let dt = (now - last) / 1000;
   last = now;
   adaptQuality(dt);
+  if (stats.on && dt < 1) showStats(dt);
   if (dt > 0.1) dt = 0.1;
   if (playing) {
     try {
@@ -332,8 +362,17 @@ function frame(now) {
   }
   const top = scenes.top();
   if (top) {
-    top.update(dt);
-    top.render(renderer);
+    if (stats.on) {
+      const a = performance.now(); top.update(dt);
+      renderer.info.autoReset = false; renderer.info.reset();
+      const b = performance.now(); top.render(renderer);
+      stats.upd += b - a; stats.ren += performance.now() - b; stats.n++;
+      stats.calls = renderer.info.render.calls; stats.tris = renderer.info.render.triangles;
+      renderer.info.autoReset = true;
+    } else {
+      top.update(dt);
+      top.render(renderer);
+    }
     let cur = 'arrow';
     try { cur = top.cursor?.() || 'arrow'; } catch (e) { /* never break the loop for a cursor */ }
     setCanvasCursor(cur);
