@@ -79,14 +79,10 @@ export function getShopTabs() {
         owned: state.cage.tier >= c.tier, disabled: state.cage.tier >= c.tier,
         note: state.cage.tier >= c.tier ? 'Owned' : undefined,
       })),
-      ...Object.entries(FLOORS).map(([id, f]) => {
-        const owned = state.cage.ownedFloors.includes(id);
-        const current = state.cage.floor === id;
-        return {
-          id, kind: 'floor', name: f.name, desc: f.desc, price: owned ? 0 : f.price, icon: f.icon,
-          owned, disabled: current, note: current ? 'In use' : owned ? 'Owned - free to switch' : undefined,
-        };
-      }),
+      ...Object.entries(FLOORS).map(([id, f]) => ({
+        id, kind: 'floor', name: f.name, desc: f.desc, price: f.price, icon: f.icon,
+        note: `Have: ${state.inventory.floors?.[id] || 0}`,
+      })),
     ],
   });
   return tabs;

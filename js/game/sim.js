@@ -599,6 +599,18 @@ export function hamsterCard(h, selectedId = null) {
 
 export function maxHamsters() { return CAGES[state.cage.tier]?.maxHamsters ?? 4; }
 
+/** Spreads a floor bag from the inventory in the player's cage. Returns { ok, msg }. */
+export function useFloor(id) {
+  const fl = FLOORS[id];
+  if (!fl || (state.inventory.floors?.[id] || 0) <= 0) return { ok: false, msg: 'You have no bag of that.' };
+  if (state.cage.floor === id) return { ok: false, msg: `There is already ${fl.name} in the cage.` };
+  state.inventory.floors[id]--;
+  state.cage.floor = id;
+  if (!state.cage.ownedFloors.includes(id)) state.cage.ownedFloors.push(id);
+  saveGame();
+  return { ok: true, msg: `New floor: ${fl.name}!` };
+}
+
 /** kind: 'hamster'|'food'|'treat'|'medicine'|'item'|'cage'|'floor'. Returns { ok, msg, hamster? }. */
 export function buy(kind, id) {
   const fail = (msg) => ({ ok: false, msg });
@@ -664,11 +676,9 @@ export function buy(kind, id) {
     }
     case 'floor': {
       const fl = FLOORS[id]; if (!fl) return fail('Unknown floor.');
-      if (state.cage.floor === id) return fail('That floor is already in the cage.');
-      const owned = state.cage.ownedFloors.includes(id);
-      price = owned ? 0 : fl.price;
-      apply = () => { if (!owned) state.cage.ownedFloors.push(id); state.cage.floor = id; };
-      okMsg = owned ? `Switched to ${fl.name}.` : `New floor: ${fl.name}!`;
+      price = fl.price;
+      apply = () => { state.inventory.floors[id] = (state.inventory.floors[id] || 0) + 1; };
+      okMsg = `Bought a bag of ${fl.name}. Drag it from your bag onto the cage floor!`;
       break;
     }
     default: return fail('Unknown shop category.');

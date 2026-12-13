@@ -62,6 +62,13 @@ export class Projectiles {
         _q.setFromAxisAngle(_v.copy(b.spin).divideScalar(w), w * dt);
         p.mesh.quaternion.premultiply(_q).normalize();
       }
+      // shaped treats (seed, carrot, worm...) settle lying flat instead of resting on a tip
+      if (b.grounded && b.velocity.lengthSq() < 0.5) {
+        _e.setFromQuaternion(p.mesh.quaternion, 'YXZ');
+        _q.setFromAxisAngle(_up, _e.y);
+        p.mesh.quaternion.slerp(_q, Math.min(1, dt * 8));
+        b.spin.multiplyScalar(Math.max(0, 1 - dt * 6));
+      }
       p.settled = b.sleeping;
       p.flying = !b.sleeping && !(b.grounded && b.velocity.length() < 1.5);
       p.onFloor = p.settled && b.groundCollider?.tag === 'cageFloor';
@@ -93,3 +100,5 @@ export function makeDefaultTreatMesh(radius = 0.18, color = 0xf2d16b) {
 
 const _q = new THREE.Quaternion();
 const _v = new THREE.Vector3();
+const _e = new THREE.Euler();
+const _up = new THREE.Vector3(0, 1, 0);

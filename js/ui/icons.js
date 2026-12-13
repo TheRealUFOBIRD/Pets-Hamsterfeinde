@@ -1214,7 +1214,7 @@ const ALIAS = {
   yogurt: 'treat', yogurt_drop: 'treat', candy: 'treat', cookie: 'treat', treats: 'treat', snack: 'treat',
   acorn: 'nut', peanut: 'nut', walnut: 'nut', hazelnut: 'nut', mealworm: 'nut',
   pill: 'medicine', meds: 'medicine', vitamin: 'medicine', vitamins: 'medicine', care: 'medicine', heal: 'medicine',
-  plaster: 'bandage', bedding: 'floor', shavings: 'floor', grass: 'floor_grass', wood: 'floor_wood', cotton: 'floor_cotton',
+  plaster: 'bandage', bedding: 'floor', bedding_orange: 'floor', shavings: 'floor', grass: 'floor_grass', wood: 'floor_wood', cotton: 'floor_cotton',
   floor_bedding: 'floor', items: 'wheel', toy: 'ball', toys: 'ball', hamsters: 'hamster', breed: 'hamster',
   stroke: 'pet', petting: 'pet', grab: 'hand', pick: 'hand', place: 'build', edit: 'build', decorate: 'build',
   delete: 'trash', remove: 'trash', bin: 'trash', turn: 'rotate', drag: 'move', fav: 'star', dead: 'skull',

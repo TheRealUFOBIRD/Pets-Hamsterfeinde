@@ -275,6 +275,41 @@ export function floatText(x, y, text, color) {
   return f;
 }
 
+/** Fake trip loading screen (replaces the old car ride). Shows the loader card for `ms`,
+ *  calls `midway()` while fully covered (so the scene swap is hidden), then fades out. */
+export function tripLoading({ title = 'On the way…', steps = [], ms = 2600, midway } = {}) {
+  return new Promise((resolve) => {
+    const box = document.createElement('div');
+    box.className = 'trip-loader';
+    box.setAttribute('role', 'progressbar');
+    box.innerHTML = '<div class="bl-card"><div class="bl-hamster" aria-hidden="true"><span class="bl-ear l"></span><span class="bl-ear r"></span><span class="bl-eye l"></span><span class="bl-eye r"></span><span class="bl-nose"></span></div>'
+      + '<div class="bl-title"></div><div class="bl-bar"><div class="bl-fill"></div><span class="bl-pct">0%</span></div><div class="bl-step"></div></div>';
+    box.querySelector('.bl-title').textContent = title;
+    box.style.opacity = '0';
+    document.body.appendChild(box);
+    requestAnimationFrame(() => { box.style.opacity = '1'; });
+    const pct = box.querySelector('.bl-pct'), step = box.querySelector('.bl-step');
+    const t0 = performance.now();
+    let p = 0, swapped = false;
+    const tick = () => {
+      const k = Math.min(1, (performance.now() - t0) / ms);
+      // uneven fake progress: stalls a little, then jumps
+      const target = k < 1 ? Math.min(0.99, k + 0.08 * Math.sin(k * 9)) : 1;
+      p = Math.max(p, target);
+      box.style.setProperty('--p', (p * 100).toFixed(1) + '%');
+      pct.textContent = Math.round(p * 100) + '%';
+      if (steps.length) step.textContent = steps[Math.min(steps.length - 1, Math.floor(k * steps.length))];
+      if (!swapped && k > 0.5) { swapped = true; try { midway?.(); } catch (e) { console.error(e); } }
+      if (k < 1) { requestAnimationFrame(tick); return; }
+      setTimeout(() => {
+        box.classList.add('done');
+        setTimeout(() => { box.remove(); resolve(); }, 450);
+      }, 200);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
 /** hint(text | null, icon = 'info') — small instruction banner above the bottom dock. */
 export function hint(text, icon = 'info') {
   ensure();

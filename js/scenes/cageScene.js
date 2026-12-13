@@ -14,19 +14,38 @@ import { createFX } from '../gfx/fx.js';
 import { PhysicsWorld } from '../world/physics.js';
 import { HamsterEntity } from '../world/hamsterEntity.js';
 import { HandInteraction, Carry, pointOnDragPlane, shapeThrow } from '../world/interaction.js';
-import { Projectiles, makeDefaultTreatMesh } from '../world/projectiles.js';
+import { Projectiles } from '../world/projectiles.js';
+import { makeTreatModel } from '../gfx/treats.js';
 import { PettingScene } from '../world/petting.js';
 import { HamsterBrain, resetBrainShared } from '../game/brain.js';
 import { state, saveGame, uid } from '../game/state.js';
 import * as sim from '../game/sim.js';
 import { addMoney } from '../game/economy.js';
-import { CAGES, FRIENDS, ITEMS, FOODS, DRINKS, TOOLS, TREATS, MEDICINE } from '../game/data.js';
+import { CAGES, FRIENDS, ITEMS, FOODS, DRINKS, TOOLS, TREATS, MEDICINE, FLOORS } from '../game/data.js';
 import { CleaningGame, cleaningBlocked } from '../world/cleaningGame.js';
 import { addOutline, renderOutlines } from '../gfx/outline.js';
 
 const TMP = new THREE.Vector3();
 const RAY = new THREE.Raycaster();
+const TREAT_SCALE = 1.25;      // treat models are a touch bigger than life so you can see them
+/** Physics radius = half the treat's resting thickness, so it lies on the floor, not above it. */
+const treatRadius = (id) => ({ sunflower_seed: 0.13, carrot_stick: 0.115, yogurt_drop: 0.12, mealworm: 0.08 })[id] ?? 0.2;
 const TREAT_FLICK_SPEED = 9;   // world units/s at release before a dragged treat counts as thrown
+
+/** Item footprint as a cage-local axis-aligned rectangle (rotations are multiples of 90°). */
+function itemRect(it, x, z, rot) {
+  const fp = it.footprint || { w: 1, d: 1 };
+  const turned = Math.abs(Math.sin(rot)) > 0.5;
+  const hw = (turned ? fp.d : fp.w) / 2, hd = (turned ? fp.w : fp.d) / 2;
+  const ox = it.footprintOffset?.x || 0, oz = it.footprintOffset?.z || 0;
+  const c = Math.cos(rot), s = Math.sin(rot);
+  const cx = x + ox * c + oz * s, cz = z - ox * s + oz * c;
+  return { minX: cx - hw, maxX: cx + hw, minZ: cz - hd, maxZ: cz + hd };
+}
+/** Overlap test with a small tolerance so items may touch. */
+function rectsOverlap(a, b, tol = 0.06) {
+  return a.minX < b.maxX - tol && b.minX < a.maxX - tol && a.minZ < b.maxZ - tol && b.minZ < a.maxZ - tol;
+}
 
 
 export class CageScene {
@@ -698,13 +717,8 @@ export class CageScene {
   }
 
   // ---------------------------------------------------------------- friend logic
-  friendLine(r, force = false) {
-    if (!r?.line || this.isHome) return;
-    if (!force && this.angerTalkCooldown > 0) return;
-    this.angerTalkCooldown = 4;
-    const F = FRIENDS[this.owner];
-    ui.speech(F.name, r.line, { color: F.color });
-  }
+  // Friends no longer talk (no dialog boxes); their mood shows on the patience meter only.
+  friendLine() {}
 
   /** type: 'pet_good'|'treat'|'pet_bad'|'poke'|'grab'|'throw'|'hurt'|'zap' */
   friendEvt(type, opts) {
@@ -752,6 +766,7 @@ export class CageScene {
       for (const [id, f] of Object.entries(FOODS)) if ((inv.food?.[id] || 0) > 0) add('Food & water', id, 'food', f, inv.food[id], 'drag it into the food bowl');
       for (const [id, d] of Object.entries(DRINKS)) if ((inv.drinks?.[id] || 0) > 0) add('Food & water', id, 'water', d, inv.drinks[id], 'drag it onto the water bottle');
       for (const [id, t] of Object.entries(TOOLS)) if ((inv.tools?.[id] || 0) > 0) add('Cleaning', id, 'brush', t, inv.tools[id], 'click it to scrub a dirty cage');
+      for (const [id, f] of Object.entries(FLOORS)) if ((inv.floors?.[id] || 0) > 0) add('Floors', id, 'floor', f, inv.floors[id], 'drag it onto the cage floor');
     }
     for (const [id, t] of Object.entries(TREATS)) if ((inv.treats?.[id] || 0) > 0) add('Treats', id, 'treat', t, inv.treats[id], 'drop it in the cage (or throw it!)');
     for (const [id, m] of Object.entries(MEDICINE)) if ((inv.medicine?.[id] || 0) > 0) add('Medicine', id, 'medicine', m, inv.medicine[id], 'drop it on a hamster');
@@ -774,6 +789,7 @@ export class CageScene {
     if (slot.kind === 'item') return this.placeFromStorage(slot.type);
     if (slot.kind === 'brush') return this.startCleaning();
     if (this.build?.mode === 'placing') this.cancelPlacing();
+    ui.toggleInventory?.(false);
     sfx('ui_click');
     const carry = new Carry({ camera: this.camera, getDragHeight: () => this.cage.getBounds().topY + 1.2 });
     carry.object3D.add(this.carryMesh(slot));
@@ -818,6 +834,7 @@ export class CageScene {
     if (!this.isHome || this.cleaning || this.putDown || this.build?.mode === 'placing' || this.carry) return;
     const why = cleaningBlocked(this.cageState);
     if (why) { sfx('ui_error'); ui.toast(why, 'info'); return; }
+    ui.toggleInventory?.(false);
     this.hand.cancel();
     ui.hideHamsterPanel();
     this.cleaning = new CleaningGame(this, (r) => {
@@ -830,11 +847,9 @@ export class CageScene {
   }
 
   carryMesh(slot) {
-    const colors = { sunflower_seed: 0x3b3b3b, carrot_stick: 0xff8a1f, yogurt_drop: 0xfff8e8, mealworm: 0xc99a52 };
     if (slot.kind === 'treat') {
-      const m = makeDefaultTreatMesh(0.2, colors[slot.id] ?? 0xf2d16b);
-      if (slot.id === 'carrot_stick') m.scale.set(0.7, 0.7, 2.2);
-      if (slot.id === 'mealworm') m.scale.set(0.6, 0.6, 2);
+      const m = makeTreatModel(slot.id);
+      m.scale.setScalar(TREAT_SCALE);
       return m;
     }
     const g = new THREE.Group();
@@ -864,16 +879,35 @@ export class CageScene {
       const thrown = res.swingSpeed > TREAT_FLICK_SPEED && res.velocity.lengthSq() > 0.01;
       if (thrown) {
         // flung: it flies from the hand
-        this.projectiles.spawnProjectile({ kind: 'treat', id: slot.id, mesh, position: res.position, velocity: res.velocity, radius: 0.2 });
+        this.projectiles.spawnProjectile({ kind: 'treat', id: slot.id, mesh, position: res.position, velocity: res.velocity, radius: treatRadius(slot.id) });
         if (res.swingSpeed > 8) sfx('whoosh', { volume: 0.6, rate: 1.4 });
       } else {
         // let go: it drops straight onto the spot under the mouse; if that is an item,
         // it lands on it and then tumbles off to the nearest free spot on the cage floor
         const aim = this.dropAim(p);
-        const pr = this.projectiles.spawnProjectile({ kind: 'treat', id: slot.id, mesh, position: aim.hit.clone().add(new THREE.Vector3(0, 0.9, 0)), velocity: new THREE.Vector3(0, -2, 0), radius: 0.2 });
+        const pr = this.projectiles.spawnProjectile({ kind: 'treat', id: slot.id, mesh, position: aim.hit.clone().add(new THREE.Vector3(0, 0.9, 0)), velocity: new THREE.Vector3(0, -2, 0), radius: treatRadius(slot.id) });
         if (aim.free) pr.slideTo = aim.free;
       }
       this.refreshInventory();
+      return;
+    }
+    if (slot.kind === 'floor') {
+      const b = this.cage.getBounds();
+      const h = pointOnDragPlane(this.camera, p.ndcX, p.ndcY, b.floorY, new THREE.Vector3());
+      if (!(h.x > b.minX && h.x < b.maxX && h.z > b.minZ && h.z < b.maxZ)) { sfx('ui_error'); ui.toast('Drop the bag onto the cage floor!', 'info'); return; }
+      const r = sim.useFloor(slot.id);
+      if (!r.ok) { sfx('ui_error'); ui.toast(r.msg, 'info'); return; }
+      this.cage.setFloor(slot.id);
+      sfx('place', { rate: 0.8 });
+      // shavings puff up all over the cage
+      for (let i = 0; i < 6; i++) {
+        const fx = b.minX + (b.maxX - b.minX) * (0.15 + 0.7 * Math.random());
+        const fz = b.minZ + (b.maxZ - b.minZ) * (0.15 + 0.7 * Math.random());
+        setTimeout(() => this.fx.dust(new THREE.Vector3(fx, b.floorY + 0.15, fz)), i * 70);
+      }
+      ui.toast(r.msg, 'good');
+      this.refreshInventory();
+      this.refreshCards(true);
       return;
     }
     if (slot.kind === 'medicine') {
@@ -941,7 +975,7 @@ export class CageScene {
       if (slot.kind === 'treat') {
         const aim = this.dropAim(p);
         at = aim.free ? aim.free.clone().setY(this.cage.getBounds().floorY) : aim.hit;
-      } else if (slot.kind === 'brush') {
+      } else if (slot.kind === 'brush' || slot.kind === 'floor') {
         const b = this.cage.getBounds();
         const h = pointOnDragPlane(this.camera, p.ndcX, p.ndcY, b.floorY, new THREE.Vector3());
         if (h.x > b.minX && h.x < b.maxX && h.z > b.minZ && h.z < b.maxZ) { at = h; }
@@ -962,7 +996,7 @@ export class CageScene {
     }
     m.visible = !!at;
     if (!at) return;
-    m.userData.arrow.visible = slot?.kind !== 'brush';   // the brush only shows its ring
+    m.userData.arrow.visible = slot?.kind !== 'brush' && slot?.kind !== 'floor';   // the brush only shows its ring
     m.position.copy(at); m.position.y += 0.02;
     m.userData.ring.visible = m.userData.ringInk.visible = ground;
     m.userData.ground = ground;
@@ -1145,18 +1179,47 @@ export class CageScene {
     B.lastX = x; B.lastZ = z;
     const local = { x: x - this.cage.object3D.position.x, z: z - this.cage.object3D.position.z };
     B.local = local;
+    let px = local.x, pz = local.z, prot = B.rot;
     if (B.isNew) {
       B.item.object3D.position.set(x, bounds.floorY, z);
       B.item.object3D.rotation.y = B.rot;
     } else {
       this.cage.removeItem(B.item);
-      this.cage.addItem(B.item, local.x, local.z, B.rot);
+      ({ x: px, z: pz, rot: prot } = this.cage.addItem(B.item, local.x, local.z, B.rot));
     }
+    // items may not overlap: footprint rectangles are checked against every other item
+    const mine = itemRect(B.item, px, pz, prot);
+    B.blocked = this.cage.items.some((o) => o !== B.item && rectsOverlap(mine, itemRect(o, o.cageX, o.cageZ, o.cageRot || 0)));
+    this.updatePlaceMarker(mine, bounds.floorY, B.blocked);
   }
+
+  /** Flat green / red rectangle under the item being placed. */
+  updatePlaceMarker(r, floorY, blocked) {
+    if (!this.placeMarker) {
+      const mat = new THREE.MeshBasicMaterial({ color: 0x55dd66, transparent: true, opacity: 0.35, depthWrite: false });
+      this.placeMarker = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
+      this.placeMarker.rotation.x = -Math.PI / 2;
+      this.placeMarker.renderOrder = 5;
+    }
+    const mk = this.placeMarker, o = this.cage.object3D.position;
+    if (!mk.parent) this.scene.add(mk);
+    mk.scale.set(r.maxX - r.minX, r.maxZ - r.minZ, 1);
+    mk.position.set(o.x + (r.minX + r.maxX) / 2, floorY + 0.03, o.z + (r.minZ + r.maxZ) / 2);
+    mk.material.color.set(blocked ? 0xff4a4a : 0x55dd66);
+    mk.material.opacity = blocked ? 0.5 : 0.35;
+  }
+
+  hidePlaceMarker() { this.placeMarker?.removeFromParent(); }
 
   confirmPlacing() {
     const B = this.build;
     if (!B || B.mode !== 'placing') return;
+    if (B.blocked) {
+      sfx('ui_error');
+      ui.toast('That spot is taken. Items can\'t go inside each other.', 'bad');
+      return;
+    }
+    this.hidePlaceMarker();
     if (B.isNew) {
       this.scene.remove(B.item.object3D);
       const rec = { uid: uid(), type: B.type, x: B.local.x, z: B.local.z, rot: B.rot };
@@ -1180,6 +1243,7 @@ export class CageScene {
 
   cancelPlacing() {
     const B = this.build;
+    this.hidePlaceMarker();
     if (B?.mode === 'placing') {
       if (B.isNew) this.scene.remove(B.item.object3D);
       else {
@@ -1630,9 +1694,6 @@ export class CageScene {
 
   async tutorial() {
     state.stats.tutorialDone = true;
-    await ui.speech('Mom', 'This is your hamster cage! Keep the food bowl and water bottle full, and keep it clean.');
-    await ui.speech('Mom', 'Tap a hamster to check on it or to pet it. Good petting earns you pocket money!');
-    await ui.speech('Mom', '...and DON\'T grab them and throw them around. I mean it.');
     ui.hint('Tip: stroke a hamster head to tail to pet it. Hold the button still on it to pick it up. What you do then is up to you...');
     setTimeout(() => ui.hint(null), 5000);
   }

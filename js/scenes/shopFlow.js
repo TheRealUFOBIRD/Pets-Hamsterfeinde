@@ -57,11 +57,14 @@ function buildTabs() {
           owned: state.cage.tier >= c.tier, disabled: state.cage.tier >= c.tier || c.tier > state.cage.tier + 1,
           note: state.cage.tier >= c.tier ? 'Owned' : c.tier > state.cage.tier + 1 ? 'Buy the smaller one first' : null,
         })),
-        ...Object.entries(FLOORS).map(([id, f]) => ({
-          id, kind: 'floor', name: f.name, desc: f.desc, price: f.price, icon: 'floor',
-          owned: state.cage.floor === id, disabled: state.cage.floor === id, note: state.cage.floor === id ? 'In use' : null,
-        })),
       ],
+    },
+    {
+      id: 'floors', label: 'Floors', icon: 'floor',
+      items: Object.entries(FLOORS).map(([id, f]) => ({
+        id, kind: 'floor', name: f.name, desc: f.desc, price: f.price, icon: f.icon || 'floor',
+        note: `Have: ${inv.floors?.[id] || 0}${state.cage.floor === id ? ' · in the cage' : ''}`,
+      })),
     },
   ];
 }

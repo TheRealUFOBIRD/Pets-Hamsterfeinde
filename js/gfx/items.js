@@ -94,7 +94,15 @@ const BUILD = {
     m(geo, M.blue(), 0, 0, 0, g);
     // food pellets (instanced)
     const N = 26;
-    const pel = new THREE.InstancedMesh(cachedGeo('pellet', () => new THREE.BoxGeometry(0.1, 0.07, 0.12)), lambert({ color: '#ffffff' }), N);
+    // one shape per food: rounded pellets, pressed lab cylinders, diced veg / fruit, seed mix
+    const FOOD_GEO = {
+      seeds: () => cachedGeo('pelletRound', () => new THREE.CapsuleGeometry(0.045, 0.07, 2, 6).rotateZ(PI / 2)),
+      pellets: () => cachedGeo('pelletPress', () => new THREE.CylinderGeometry(0.042, 0.042, 0.13, 6).rotateZ(PI / 2)),
+      veggie_mix: () => cachedGeo('pelletDice', () => new THREE.BoxGeometry(0.1, 0.08, 0.1)),
+      fruit_mix: () => cachedGeo('pelletChunk', () => new THREE.DodecahedronGeometry(0.06, 0)),
+      premium: () => cachedGeo('pelletSeed', () => new THREE.SphereGeometry(0.05, 6, 4).scale(1.6, 0.7, 1)),
+    };
+    const pel = new THREE.InstancedMesh(FOOD_GEO.seeds(), lambert({ color: '#ffffff' }), N);
     const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
     let s = 7;
     const r = () => ((s = (s * 16807) % 2147483647) / 2147483647);
@@ -115,13 +123,15 @@ const BUILD = {
     g.add(pel);
     const FOOD_COLS = {
       seeds: ['#b8844e', '#9a6a3a', '#c99a5e', '#a87444'],   // basic pellets
-      pellets: ['#a87444', '#8a5a30', '#c08a50', '#9a6a3a'],
-      veggies: ['#ec7a20', '#58b844', '#f0d040', '#3a9a3a'],
-      fruit: ['#e03448', '#f0a020', '#88c440', '#f4e070'],
-      mix: ['#3a3634', '#ece4cc', '#e0b83a', '#ec7a20', '#58b844', '#a87444'],
+      pellets: ['#a87444', '#8a5a30', '#c08a50', '#9a6a3a'],  // pressed lab pellets
+      veggie_mix: ['#ec7a20', '#58b844', '#f0d040', '#3a9a3a'],
+      fruit_mix: ['#e03448', '#f0a020', '#88c440', '#f4e070'],
+      premium: ['#3a3634', '#ece4cc', '#e0b83a', '#ec7a20', '#58b844', '#a87444'],
     };
     const setFood = (id) => {
-      const cols = FOOD_COLS[id] || FOOD_COLS[Object.keys(FOOD_COLS)[Math.abs(hash(String(id))) % 5]];
+      const key = FOOD_COLS[id] ? id : Object.keys(FOOD_COLS)[Math.abs(hash(String(id))) % 5];
+      const cols = FOOD_COLS[key];
+      pel.geometry = FOOD_GEO[key]();
       const c = new THREE.Color();
       for (let i = 0; i < N; i++) { c.set(cols[(i * 7 + 3) % cols.length]); pel.setColorAt(i, c); }
       pel.instanceColor.needsUpdate = true;
@@ -220,7 +230,19 @@ const BUILD = {
     };
     it.footprint = { w: 1.4, d: 2.3 };
     it.uses = [{ kind: 'run', x: 0, y: CYH - R + 0.04, z: 0, facing: 0 }];
-    it.colliderBoxes = [B(-W / 2 - 0.3, 0, -0.3, -W / 2 - 0.05, CYH + 0.1, 0.3), B(-W / 2, CYH + R - 0.15, -0.5, W / 2, CYH + R + 0.05, 0.5)];
+    // stand + the green ring itself (12 thin boxes around the rim; the use point inside is
+    // reached through skipNear like every other item interior)
+    it.colliderBoxes = [B(-W / 2 - 0.3, 0, -0.3, -W / 2 - 0.05, CYH + 0.1, 0.3)];
+    const SEG = 12, T = 0.06;
+    for (let i = 0; i < SEG; i++) {
+      const a0 = i / SEG * PI * 2, a1 = (i + 1) / SEG * PI * 2;
+      const y0 = CYH + Math.cos(a0) * R, y1 = CYH + Math.cos(a1) * R;
+      const z0 = Math.sin(a0) * R, z1 = Math.sin(a1) * R;
+      // the two bottom segments lie at floor level: they are the running surface, not a wall
+      // (as boxes they would make the whole wheel interior solid for path finding)
+      if (Math.max(y0, y1) < CYH - R + 0.3) continue;
+      it.colliderBoxes.push(B(-W / 2 - 0.03, Math.min(y0, y1) - T, Math.min(z0, z1) - T, W / 2 + 0.03, Math.max(y0, y1) + T, Math.max(z0, z1) + T));
+    }
     addShadow(g, 1.4, 2.2);
   },
 

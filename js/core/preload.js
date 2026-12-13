@@ -10,7 +10,6 @@ import { preloadItemModels, createItem, ITEM_TYPES } from '../gfx/items.js';
 import { preloadCageModels, createCage, CAGE_SIZES, FLOOR_IDS } from '../gfx/cage.js';
 import { createHamsterModel, HAMSTER_BREEDS, furReady } from '../gfx/hamster.js';
 import { createRoom } from '../gfx/room.js';
-import { createTravelSet } from '../gfx/travel.js';
 import { createFX } from '../gfx/fx.js';
 import { makeLights } from '../gfx/common.js';
 import { tex, TEXTURE_NAMES } from '../gfx/textures.js';
@@ -18,6 +17,7 @@ import { addOutline, renderOutlines } from '../gfx/outline.js';
 import { warmLook } from '../gfx/look.js';
 import { thumbnail } from '../gfx/preview3d.js';
 import { makeDefaultTreatMesh } from '../world/projectiles.js';
+import { makeTreatModel, TREAT_MODEL_IDS } from '../gfx/treats.js';
 import { TitleScene } from '../scenes/titleScene.js';
 import { BREEDS, FRIENDS, ITEMS, CAGES, FLOORS } from '../game/data.js';
 
@@ -95,8 +95,8 @@ function buildWarmScene() {
     const m = add(() => createHamsterModel({ breed, seed: i + 1 }));
     m?.setExpression?.(exprs[i % exprs.length]);
   });
-  add(() => createTravelSet());
   add(() => makeDefaultTreatMesh(0.3));
+  for (const id of TREAT_MODEL_IDS) add(() => makeTreatModel(id));
   const fx = createFX(scene);
   const o = new THREE.Vector3();
   for (const k of ['hearts', 'stars', 'dust', 'sparkle', 'anger', 'zzz', 'sweat', 'coins', 'skull', 'zap']) { try { fx[k]?.(o); } catch { /* */ } }

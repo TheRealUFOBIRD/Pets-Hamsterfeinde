@@ -1431,7 +1431,7 @@ html.dragging .bag-panel { opacity: 0.18; pointer-events: none; transition: opac
 .bag-body .slot.bag-tile.sel:not(.empty) .ico { animation: none; }
 
 /* ---------------------------------------------------------------- loading screen (index.html) */
-#boot-loader {
+#boot-loader, .trip-loader {
   --p: 0%;
   position: fixed; inset: 0; z-index: 1000;
   display: grid; place-items: center;
@@ -1439,7 +1439,7 @@ html.dragging .bag-panel { opacity: 0.18; pointer-events: none; transition: opac
   font-family: var(--font); color: #3a2b35; font-size: clamp(16px, 1.55vw, 30px);
   transition: opacity 0.4s ease;
 }
-#boot-loader.done { opacity: 0; pointer-events: none; }
+#boot-loader.done, .trip-loader.done { opacity: 0; pointer-events: none; }
 .bl-card { display: flex; flex-direction: column; align-items: center; gap: 0.9em; width: min(24em, 86vw); }
 .bl-hamster {
   position: relative; width: 5.2em; height: 4.2em; border-radius: 50% 50% 46% 46%;

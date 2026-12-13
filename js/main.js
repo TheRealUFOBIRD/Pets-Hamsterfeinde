@@ -5,12 +5,11 @@ import { bus } from './core/events.js';
 import * as ui from './ui/ui.js';
 import { initAudio, sfx, setMuted, isMuted, setVolume, getVolume, setGroupVolume, getGroupVolume } from './audio/audio.js';
 import * as game from './game/state.js';
-import { tickWorld, buryHamster, markLost } from './game/sim.js';
+import { tickWorld, buryHamster } from './game/sim.js';
 import { BREEDS, FRIENDS, PLACES, HAMSTER_NAMES } from './game/data.js';
 import { StoreScene } from './scenes/storeScene.js';
 import { TitleScene } from './scenes/titleScene.js';
 import { CageScene } from './scenes/cageScene.js';
-import { TravelScene } from './world/travelScene.js';
 import { preloadAll } from './core/preload.js';
 import { installI18n, getLang, setLang, LANGS } from './core/i18n.js';
 import { getLookQuality, setLookQuality } from './gfx/look.js';
@@ -146,23 +145,21 @@ async function visitFriend() {
     bring = choice === '__all' ? candidates : candidates.filter((h) => h.id === choice);
   }
   game.saveGame();
-  scenes.switchTo(new TravelScene({
-    records: bring,
-    friendId,
-    direction: 'there',
-    onArrive: (res) => arriveAtFriend(friendId, bring, res),
-    onCancel: (res) => { applyTripResult(res); game.saveGame(); goHome(); ui.toast('You turned around and drove back home.', 'info'); },
-  }));
+  trip(friendId, 'there', () => arriveAtFriend(friendId, bring));
 }
 
-function arriveAtFriend(friendId, bring, res) {
-  applyTripResult(res);
+/** Fake loading screen instead of the old car ride. `swap` runs while the screen is covered. */
+function trip(placeId, direction, swap) {
+  const dest = direction === 'home' ? 'Home' : (PLACES[placeId]?.name || FRIENDS[placeId]?.name || '');
+  const steps = direction === 'home'
+    ? ['Packing the carrier…', 'Driving home…', 'Unlocking the door…']
+    : ['Packing the carrier…', 'Driving…', 'Looking for a parking spot…', 'Almost there…'];
+  return ui.tripLoading({ title: direction === 'home' ? 'Going home…' : `On the way to ${dest}…`, steps, ms: 2400 + Math.random() * 1400, midway: swap });
+}
+
+function arriveAtFriend(friendId, bring) {
   const visitors = bring.filter((h) => h.alive && !h.lost);
   game.saveGame();
-  if (!visitors.length) {
-    // nothing left to bring...
-    ui.speech(FRIENDS[friendId].name, 'Where are your hamsters? ...You came all this way with an empty carrier?');
-  }
   const scene = new CageScene({
     owner: friendId,
     visitors,
@@ -171,34 +168,15 @@ function arriveAtFriend(friendId, bring, res) {
   scenes.switchTo(scene);
 }
 
-function applyTripResult(res) {
-  for (const id of res?.lost || []) {
-    const h = game.state.hamsters.find((x) => x.id === id);
-    if (h && h.alive && !h.lost) markLost(h);
-  }
-}
-
 function driveHome(friendId, recs) {
   game.saveGame();
-  if (!recs.length) return goHome();
-  scenes.switchTo(new TravelScene({
-    records: recs,
-    friendId,
-    direction: 'home',
-    onArrive: (res) => { applyTripResult(res); goHome(); },
-  }));
+  trip(friendId, 'home', () => goHome());
 }
 
 // ------------------------------------------------------------------ Hamster Store / Market
 function goShopping(place) {
   game.saveGame();
-  scenes.switchTo(new TravelScene({
-    records: [],
-    friendId: place,
-    direction: 'there',
-    onArrive: () => arriveAtStore(place),
-    onCancel: () => { game.saveGame(); goHome(); ui.toast('You turned around and drove back home.', 'info'); },
-  }));
+  trip(place, 'there', () => arriveAtStore(place));
 }
 
 function arriveAtStore(place) {
@@ -207,21 +185,14 @@ function arriveAtStore(place) {
     place,
     onLeave: (bought) => {
       game.saveGame();
-      if (!bought.length) return goHome();
-      // new hamsters ride home in the carrier
-      scenes.switchTo(new TravelScene({
-        records: bought,
-        friendId: place,
-        direction: 'home',
-        onArrive: (res) => {
-          applyTripResult(res);
-          goHome();
-          for (const h of bought) if (h.alive && !h.lost) ui.toast(`Welcome home, ${h.name}!`, 'good');
-        },
-      }));
+      trip(place, 'home', () => {
+        goHome();
+        for (const h of bought) if (h.alive && !h.lost) ui.toast(`Welcome home, ${h.name}!`, 'good');
+      });
     },
   }));
 }
+
 
 /** Settings window: audio volumes (saved in localStorage by the audio module). */
 const PREVIEW_SOUND = { master: 'ui_confirm', effects: 'place', voices: 'squeak_happy', ui: 'ui_select', ambient: 'rustle' };
@@ -235,7 +206,7 @@ function openSettings() {
         { type: 'slider', id: 'effects', label: 'Effects', icon: 'hand', value: getGroupVolume('effects'), desc: 'Eating, bumps, placing things' },
         { type: 'slider', id: 'voices', label: 'Hamster voices', icon: 'heart', value: getGroupVolume('voices'), desc: 'Squeaks and purring' },
         { type: 'slider', id: 'ui', label: 'Menus & buttons', icon: 'bag', value: getGroupVolume('ui'), desc: 'Clicks, windows, the bag' },
-        { type: 'slider', id: 'ambient', label: 'Ambience', icon: 'car', value: getGroupVolume('ambient'), desc: 'Wheel, car and wind' },
+        { type: 'slider', id: 'ambient', label: 'Ambience', icon: 'car', value: getGroupVolume('ambient'), desc: 'Wheel and wind' },
       ],
     }, {
       title: 'Language', icon: 'globe',
@@ -288,7 +259,7 @@ async function openMenu() {
     const s = st.stats;
     await ui.dialog({
       title: 'Statistics',
-      text: `Day ${st.clock.day}\nMoney earned: ${s.earned} $\nPetting strokes: ${s.petted}\nHamsters thrown: ${s.thrown}\nOut of the car window: ${s.windowThrows}\nDeaths: ${s.deaths}`,
+      text: `Day ${st.clock.day}\nMoney earned: ${s.earned} $\nPetting strokes: ${s.petted}\nHamsters thrown: ${s.thrown}\nDeaths: ${s.deaths}`,
       buttons: [{ id: 'ok', label: 'OK', primary: true }],
     });
   }

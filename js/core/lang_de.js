@@ -138,7 +138,7 @@ export const DE = [
   ['Eating, bumps, placing things', 'Fressen, Stöße, Sachen abstellen'],
   ['Hamster voices', 'Hamsterstimmen'], ['Squeaks and purring', 'Quieken und Schnurren'],
   ['Menus & buttons', 'Menüs & Knöpfe'], ['Clicks, windows, the bag', 'Klicks, Fenster, die Tasche'],
-  ['Ambience', 'Umgebung'], ['Wheel, car and wind', 'Laufrad, Auto und Wind'],
+  ['Ambience', 'Umgebung'], ['Wheel, car and wind', 'Laufrad, Auto und Wind'], ['Wheel and wind', 'Laufrad und Wind'],
   ['Graphics', 'Grafik'], ['Shadows', 'Schatten'], ['Soft sun shadows from the window', 'Weiche Sonnenschatten vom Fenster'],
   ['Cage bar shadows', 'Schatten der Gitterstäbe'], ['Striped shadows from the cage bars', 'Streifenschatten der Käfiggitter'],
   ['Soft corners', 'Weiche Ecken'],
@@ -403,4 +403,15 @@ export const DE = [
   ['Meadow Hay', 'Wiesenheu'], ['Yellow-green grassy bedding. Feels like a summer field.', 'Gelbgrüne Grasstreu. Fühlt sich an wie eine Sommerwiese.'],
   ['Wooden Planks', 'Holzdielen'], ['Easy to clean, but hard on little paws.', 'Leicht zu putzen, aber hart für kleine Pfoten.'],
   ['Cloud Cotton', 'Wolkenwatte'], ['Fluffy white cotton bedding. Like sleeping on a cloud.', 'Flauschige weiße Watteeinstreu. Wie auf einer Wolke schlafen.'],
+  // trip loading screen
+  ['On the way to {x}…', 'Unterwegs zu {x}…'], ['Going home…', 'Ab nach Hause…'],
+  ['Packing the carrier…', 'Transportbox wird gepackt…'], ['Driving…', 'Fahrt läuft…'], ['Looking for a parking spot…', 'Suche einen Parkplatz…'],
+  ['Almost there…', 'Gleich da…'], ['Driving home…', 'Fahrt nach Hause…'], ['Unlocking the door…', 'Tür wird aufgeschlossen…'],
+  // build mode
+  ['That spot is taken. Items can\'t go inside each other.', 'Der Platz ist belegt. Gegenstände können nicht ineinander stehen.'],
+  // floor bags
+  ['Floors', 'Böden'], ['drag it onto the cage floor', 'auf den Käfigboden ziehen'], ['Drop the bag onto the cage floor!', 'Lass den Beutel auf den Käfigboden fallen!'],
+  ['You have no bag of that.', 'Davon hast du keinen Beutel.'], ['There is already {x} in the cage.', 'Im Käfig liegt schon {x}.'],
+  ['Bought a bag of {x}. Drag it from your bag onto the cage floor!', 'Beutel {x} gekauft. Zieh ihn aus deiner Tasche auf den Käfigboden!'],
+  ['Have: {n} · in the cage', 'Vorrat: {n} · im Käfig'],
 ];

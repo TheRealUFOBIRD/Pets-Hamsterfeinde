@@ -17,7 +17,6 @@ import { HamsterEntity } from '../js/world/hamsterEntity.js';
 import { HandInteraction, Carry } from '../js/world/interaction.js';
 import { Projectiles, makeDefaultTreatMesh } from '../js/world/projectiles.js';
 import { PettingScene } from '../js/world/petting.js';
-import { TravelScene } from '../js/world/travelScene.js';
 
 const log = document.getElementById('devlog');
 const devbar = document.getElementById('devbar');
@@ -162,8 +161,6 @@ window.THREE = THREE;
 // ---- dev buttons
 function btn(label, fn) { const b = document.createElement('button'); b.textContent = label; b.onclick = (e) => { e.stopPropagation(); fn(b); }; devbar.appendChild(b); return b; }
 btn('Pet hamster', () => { const e = room.selected || room.entities.find((x) => x.record.alive); if (e && scenes.top() === room) room.openPetting(e); });
-btn('Drive there', () => { if (scenes.top() !== room) return; scenes.push(new TravelScene({ records: room.records.filter((r) => r.alive && !r.lost), friendId: 'lena', direction: 'there', onArrive: (res) => { console.log('arrived', res); window.__lastTrip = res; scenes.pop(res); } }), {}); });
-btn('Drive home', () => { if (scenes.top() !== room) return; scenes.push(new TravelScene({ records: room.records.filter((r) => r.alive && !r.lost), friendId: 'lena', direction: 'home', onArrive: (res) => { console.log('arrived', res); window.__lastTrip = res; scenes.pop(res); } }), {}); });
 btn('Treat mode', (b) => { room.treatMode = !room.treatMode; b.classList.toggle('on', room.treatMode); });
 btn('Random throw', () => {
   const e = room.selected || room.entities[0];

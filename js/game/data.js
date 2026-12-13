@@ -180,7 +180,7 @@ export const CAGES = [
 
 // Floors. comfort ~0.5..2 (1 = normal) affects happiness drift; dirtMul scales dirt growth.
 export const FLOORS = {
-  bedding:        { name: 'Grey Shavings',   desc: 'Classic grey-white wood shavings. Does the job.', price: 0, comfort: 1, dirtMul: 1, icon: 'bedding' },
+  bedding:        { name: 'Grey Shavings',   desc: 'Classic grey-white wood shavings. Does the job.', price: 10, comfort: 1, dirtMul: 1, icon: 'bedding' },
   bedding_orange: { name: 'Golden Shavings', desc: 'Warm orange-beige shavings that smell like pine.', price: 20, comfort: 1.15, dirtMul: 0.95, icon: 'bedding_orange' },
   grass:          { name: 'Meadow Hay',      desc: 'Yellow-green grassy bedding. Feels like a summer field.', price: 40, comfort: 1.4, dirtMul: 1.1, icon: 'grass' },
   wood:           { name: 'Wooden Planks',   desc: 'Easy to clean, but hard on little paws.', price: 60, comfort: 0.7, dirtMul: 0.6, icon: 'wood' },

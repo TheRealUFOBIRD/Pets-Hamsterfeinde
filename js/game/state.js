@@ -1,5 +1,5 @@
 // Game state: shape per docs/ARCHITECTURE.md + save/load. Pure logic, runs in node too.
-import { BREEDS, FRIENDS, HAMSTER_NAMES, FOODS, DRINKS, TOOLS, TREATS, MEDICINE, ITEMS, STARTER_ITEMS } from './data.js';
+import { BREEDS, FRIENDS, HAMSTER_NAMES, FOODS, DRINKS, TOOLS, TREATS, MEDICINE, ITEMS, FLOORS, STARTER_ITEMS } from './data.js';
 
 export const SAVE_KEY = 'hamsterfeinde_save_v1';
 export const STATE_VERSION = 1;
@@ -124,6 +124,7 @@ function defaultState() {
       treats: zeroMap(TREATS),
       medicine: zeroMap(MEDICINE),
       items: zeroMap(ITEMS),
+      floors: zeroMap(FLOORS),
     },
     friends: {},
     graveyard: [],
