@@ -61,6 +61,8 @@ export function applyDamage(h, amount, cause = 'hurt') {
     h.fear = clamp(h.fear + (cause === 'treat' ? 25 : 10 + amt));
     h.annoy = clamp(h.annoy + (cause === 'treat' ? 22 : 8));
   }
+  // short-term grudge (throws add their own, speed-based stress in onThrown)
+  if ((PLAYER_CAUSES.has(cause) || cause === 'fight') && cause !== 'thrown') addStress(h, amt * T.stressPerDamage, cause === 'fight' ? 'fight' : 'hurt');
   bus.emit('hamster:hurt', { id: h.id, amount: amt, cause });
   if (h.hp <= 0.001) { kill(h, cause); return { died: true, amount: amt }; }
   return { died: false, amount: amt };
@@ -108,15 +110,84 @@ export function drink(h, level) {
 
 const isDayHour = (hour) => hour >= 7 && hour < 19;
 
+/**
+ * Adds stress (short-term grudge 0..100) with diminishing returns near the top. Exported so other
+ * systems can report mistreatment. cause ('thrown'|'petting'|'hurt'|'fight'|'annoyed') is remembered
+ * for moodReasons when it is the biggest recent source.
+ */
+export function addStress(h, amount, cause = null) {
+  if (!h || !h.alive || !(amount > 0)) return;
+  const s0 = h.stress || 0;
+  const add = amount * (1 - T.stressDiminish * s0 / 100);
+  h.stress = clamp(s0 + add);
+  if (cause && (add >= (h.stressCauseAmt || 0) * 0.5 || !h.stressCause)) { h.stressCause = cause; h.stressCauseAmt = add; }
+}
+/** Removes stress (treats, good petting). */
+export function relieveStress(h, amount) {
+  if (!h || !(amount > 0)) return;
+  h.stress = clamp((h.stress || 0) - amount);
+}
+
+const hasItem = (cage, type) => !Array.isArray(cage?.items) || cage.items.some((i) => i.type === type);
+/** Is there food in a bowl / water in a bottle? Unknown cage (e.g. friend's place) counts as available. */
+export function foodAvailable(cage) { return !cage || (hasItem(cage, 'food_bowl') && (cage.bowl?.fill ?? 1) > 0.001); }
+export function waterAvailable(cage) { return !cage || (hasItem(cage, 'water_bottle') && (cage.water ?? 1) > 0.001); }
+
+const REASON_LABELS = {
+  dirty: 'dirty cage', hungry: 'hungry', no_food: 'no food', thirsty: 'thirsty', no_water: 'no water',
+  hurt: 'hurt', stress: 'stressed', annoyed: 'annoyed', scared: 'scared',
+};
+const STRESS_LABELS = { thrown: 'thrown around', petting: 'rough handling', hurt: 'hurt by you', fight: 'fights', annoyed: 'annoyed' };
+
+/**
+ * Breaks the happiness target into factors. ctx: { dirt, comfort, cage }.
+ * Returns { target, factors: [{ key, label, amount }] } (amount < 0 = penalty), factors sorted worst first.
+ */
+export function happinessFactors(h, ctx = {}) {
+  const dirt = ctx.dirt ?? 0, comfort = ctx.comfort ?? 1, cage = ctx.cage;
+  const factors = [];
+  const add = (key, amount) => { if (Math.abs(amount) >= 0.5) factors.push({ key, label: REASON_LABELS[key] || key, amount }); };
+  let t = T.happyBase + (comfort - 1) * 12;
+  if (h.hunger > 60 && h.thirst > 60) t += T.happyWellFedBonus;
+
+  // hunger / thirst: hurts a little while food is there, a lot when there's nothing to eat/drink
+  const need = (v, from) => clamp01((from - v) / from);
+  if (foodAvailable(cage)) add('hungry', -T.hungryWithFood * need(h.hunger, T.needWithFoodFrom));
+  else add('no_food', -T.hungryNoFood * need(h.hunger, T.needNoFoodFrom));
+  if (waterAvailable(cage)) add('thirsty', -T.thirstyWithWater * need(h.thirst, T.needWithFoodFrom));
+  else add('no_water', -T.thirstyNoWater * need(h.thirst, T.needNoFoodFrom));
+
+  // dirt: more dirt -> bigger penalty (slightly progressive)
+  if (dirt > T.dirtHappyFrom) add('dirty', -T.dirtHappyMax * Math.pow((dirt - T.dirtHappyFrom) / (1 - T.dirtHappyFrom), 1.2));
+  if (h.hp < 40) add('hurt', -T.hurtHappyPenalty);
+  // short-term grudge
+  add('stress', -T.stressHappyMul * (h.stress || 0));
+  const sf = factors.find((f) => f.key === 'stress');
+  if (sf && STRESS_LABELS[h.stressCause]) sf.label = STRESS_LABELS[h.stressCause];
+
+  for (const f of factors) t += f.amount;
+  factors.sort((a, b) => a.amount - b.amount);
+  return { target: clamp(t), factors };
+}
+
 /** Resting happiness for the current conditions (~60 in a clean plain cage with food & water). */
-export function happinessTarget(h, dirt = 0, comfort = 1) {
-  let t = 50 + (comfort - 1) * 12;
-  if (h.hunger > 60 && h.thirst > 60) t += 10;
-  if (h.hunger < 30) t -= 25;
-  if (h.thirst < 30) t -= 25;
-  if (dirt > 0.4) t -= (dirt - 0.4) * 60;
-  if (h.hp < 40) t -= 15;
-  return clamp(t);
+export function happinessTarget(h, dirt = 0, comfort = 1, cage = null) {
+  return happinessFactors(h, { dirt, comfort, cage }).target;
+}
+
+/**
+ * Short list of what currently bothers the hamster, worst first, e.g. ['dirty cage', 'no water', 'thrown around'].
+ * cage defaults to the player's cage for player hamsters at home.
+ */
+export function moodReasons(h, cage) {
+  if (!h || !h.alive) return [];
+  const c = cage !== undefined ? cage : (h.owner === 'player' && !h.lost ? state.cage : null);
+  const floor = c ? (FLOORS[c.floor] || FLOORS.bedding) : null;
+  const { factors } = happinessFactors(h, { dirt: c?.dirt ?? 0, comfort: floor?.comfort ?? 1, cage: c });
+  const out = factors.filter((f) => f.amount <= -4).map((f) => f.label);
+  if ((h.annoy || 0) > 40 && !out.includes(REASON_LABELS.annoyed)) out.push(REASON_LABELS.annoyed);
+  if ((h.fear || 0) > 50) out.push(REASON_LABELS.scared);
+  return out.slice(0, 4);
 }
 
 /**
@@ -138,14 +209,28 @@ export function tickHamster(h, dtMinutes, ctx = {}) {
   h.hunger = clamp(h.hunger - T.hungerPerHour * hrs * sleepMul);
   h.thirst = clamp(h.thirst - T.thirstPerHour * hrs * sleepMul);
   h.energy = clamp(h.energy + (h.asleep ? T.energySleepPerHour : -T.energyAwakePerHour) * hrs);
-  h.annoy = clamp((h.annoy || 0) - 2 * dtMinutes);
-  h.fear = clamp((h.fear || 0) - 2.5 * dtMinutes);
+  // stress: builds while annoyed / scared (brains, other hamsters and the hand bump annoy & fear),
+  // fades slowly once the hamster is left alone
+  const annoy0 = h.annoy || 0, fear0 = h.fear || 0;
+  const upset = Math.max(0, annoy0 - T.stressAnnoyFrom) * T.stressAnnoyPerHour + Math.max(0, fear0 - T.stressFearFrom) * T.stressFearPerHour;
+  let stress = h.stress || 0;
+  if (upset > 0) { if (!h.stressCause || stress < 5) h.stressCause = 'annoyed'; stress += upset * hrs * (1 - T.stressDiminish * stress / 100); }
+  else stress -= (T.stressDecayPerHour + T.stressDecayPropPerHour * stress) * hrs;
+  h.stress = clamp(stress);
+  if (h.stress < 1) { h.stressCause = null; h.stressCauseAmt = 0; }
+  else h.stressCauseAmt = Math.max(0, (h.stressCauseAmt || 0) - 4 * hrs);
+
+  h.annoy = clamp(annoy0 - 2 * dtMinutes);
+  h.fear = clamp(fear0 - 2.5 * dtMinutes);
   h.petSatiety = clamp((h.petSatiety || 0) - 0.7 * dtMinutes);   // cuddle "fullness" wears off in about a minute
 
-  // happiness drifts toward a target set by living conditions; play, petting and treats push it above
-  const target = happinessTarget(h, dirt, comfort);
+  // happiness drifts toward a target set by living conditions; play, petting and treats push it above.
+  // The further below the target, the faster it falls (a filthy cage with no water drags it down quickly).
+  const target = happinessTarget(h, dirt, comfort, ctx.cage ?? null);
   const diff = target - h.happiness;
-  const rate = diff > 0 ? 3 : 4;   // points per game hour
+  // (only a gap caused by bad conditions speeds it up; extra joy from play/petting still fades gently)
+  const badGap = Math.min(-diff, Math.max(0, T.happyBase + T.happyWellFedBonus - target));
+  const rate = diff > 0 ? T.happyRiseRate : T.happyFallRate + T.happyFallGapMul * badGap;   // points per game hour
   h.happiness = clamp(h.happiness + Math.sign(diff) * Math.min(Math.abs(diff), rate * hrs));
   if (h.happiness > 60 && h.trust < 60) h.trust = clamp(h.trust + 0.6 * hrs);
 
@@ -277,7 +362,7 @@ export function feedBowl(foodId) {
   const f = FOODS[foodId];
   if (!f) return { ok: false, msg: 'Unknown food.', money: 0 };
   const inv = state.inventory.food;
-  if (!(inv[foodId] > 0)) return { ok: false, msg: `You have no ${f.name} left. Buy some in the shop!`, money: 0 };
+  if (!(inv[foodId] > 0)) return { ok: false, msg: `You have no ${f.name} left. Get some at the Market!`, money: 0 };
   const bowl = state.cage.bowl;
   if (bowl.fill >= 0.95 && bowl.food === foodId) return { ok: false, msg: 'The bowl is already full.', money: 0 };
   const wasEmpty = bowl.fill < 0.15;
@@ -294,7 +379,7 @@ export function refillWater() {
   const c = state.cage;
   if (c.water >= 0.95) return { ok: false, msg: 'The bottle is already full.', money: 0 };
   const inv = (state.inventory.drinks ||= {});
-  if (!(inv.water > 0)) return { ok: false, msg: 'You have no water left. Buy some in the shop!', money: 0 };
+  if (!(inv.water > 0)) return { ok: false, msg: 'You have no water left. Get some at the Market!', money: 0 };
   inv.water--;
   const wasEmpty = c.water < 0.2;
   c.water = 1;
@@ -344,6 +429,7 @@ export function eatTreat(h, treatId) {
   h.trust = clamp(h.trust + (t.trust || 0));
   h.annoy = clamp(h.annoy - 15);
   h.fear = clamp(h.fear - 10);
+  relieveStress(h, T.stressTreatRelief);
   let money = 0;
   const t0 = absMinutes();
   if (h.owner === 'player' && h.happiness > 45 && t0 - (h.lastTreatMoneyAt ?? -1e9) >= 10) {
@@ -396,7 +482,7 @@ export function petStroke(h, quality) {
   let eff = q + (h.trust - 50) / 250;
   if (temper === 'grumpy') eff -= 0.1;
   else if (temper === 'calm') eff += 0.05;
-  if (h.asleep) { h.asleep = false; res.woke = true; h.annoy = clamp(h.annoy + 20); eff -= 0.3; }
+  if (h.asleep) { h.asleep = false; res.woke = true; h.annoy = clamp(h.annoy + 20); addStress(h, T.stressWoke, 'petting'); eff -= 0.3; }
   if (h.petSatiety > 80 && q > 0) eff -= 0.7 + (h.petSatiety - 80) / 20 * 0.6;  // had enough cuddles for now
 
   if (eff > 0.15) {
@@ -405,6 +491,7 @@ export function petStroke(h, quality) {
     h.trust = clamp(h.trust + 0.8 * eff);
     h.annoy = clamp(h.annoy - 3);
     h.fear = clamp(h.fear - 4);
+    relieveStress(h, T.stressGoodPetRelief * eff);
     state.stats.petted++;
     if (h.owner === 'player' && h.petSatiety < 60 && h.happiness > 40) {
       res.money = 1 + (eff > 0.6 ? 1 : 0) + (eff > 0.9 && h.happiness > 75 ? 1 : 0);
@@ -417,15 +504,16 @@ export function petStroke(h, quality) {
     h.annoy = clamp(h.annoy + (10 + 15 * -eff) * mul);
     h.happiness = clamp(h.happiness - (2 + 3 * -eff));
     h.trust = clamp(h.trust - (1 + 2 * -eff));
+    addStress(h, T.stressBadPet + T.stressBadPetMul * -eff, 'petting');
     const biteChance = clamp((h.annoy - 35) / 120 + (temper === 'grumpy' ? 0.12 : 0) + (h.trust < 25 ? 0.1 : 0), 0, 0.6);
-    if (Math.random() < biteChance) { res.bite = true; h.annoy = clamp(h.annoy - 10); }
+    if (Math.random() < biteChance) { res.bite = true; h.annoy = clamp(h.annoy - 10); addStress(h, T.stressZap, 'petting'); }
   } else {
     h.happiness = clamp(h.happiness + 0.3);
     h.petSatiety = clamp(h.petSatiety + 2);
   }
   if ((res.annoyed || res.woke) && h.annoy >= 50) {
     const t = now();
-    if (t - (lastZapAt.get(h) ?? -99) > 4) { res.zap = true; lastZapAt.set(h, t); h.annoy = clamp(h.annoy - 15); }
+    if (t - (lastZapAt.get(h) ?? -99) > 4) { res.zap = true; lastZapAt.set(h, t); h.annoy = clamp(h.annoy - 15); addStress(h, T.stressZap, 'petting'); }
   }
   return res;
 }
@@ -465,6 +553,7 @@ export function onThrown(h, impactSpeed) {
   h.happiness = clamp(h.happiness - (6 + Math.min(12, s * 0.3)));
   h.fear = clamp(h.fear + 30 + s);
   h.annoy = clamp(h.annoy + 15);
+  addStress(h, T.stressThrowBase + T.stressThrowPerSpeed * Math.min(40, s), 'thrown');
   h.asleep = false;
   let died = false;
   if (damage > 0) died = applyDamage(h, damage, 'thrown').died;

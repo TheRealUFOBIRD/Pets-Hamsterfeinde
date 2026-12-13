@@ -48,7 +48,7 @@ export function randomName() {
 }
 
 /** Creates a fresh HamsterRecord (not added to state). Extra fields beyond the contract:
- *  asleep, annoy (0..100), fear (0..100), petSatiety (0..100), lastTreatMoneyAt (abs game minute),
+ *  asleep, annoy (0..100), fear (0..100), petSatiety (0..100), stress (0..100), lastTreatMoneyAt (abs game minute),
  *  alerts {hungry,thirsty,sad}. */
 export function makeHamster({ breed, name, owner = 'player', temper, sex } = {}) {
   const b = BREEDS[breed] ? breed : 'golden';
@@ -79,6 +79,9 @@ export function makeHamster({ breed, name, owner = 'player', temper, sex } = {})
     annoy: 0,
     fear: 0,
     petSatiety: 0,
+    stress: 0,          // short-term grudge 0..100 (throws, bad petting, zaps...) — lowers happiness, decays
+    stressCause: null,  // biggest recent stress source ('thrown'|'petting'|'hurt'|'fight'|'annoyed'), for moodReasons
+    stressCauseAmt: 0,
     lastTreatMoneyAt: -1e9,
     alerts: { hungry: false, thirsty: false, sad: false },
   };

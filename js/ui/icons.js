@@ -11,6 +11,9 @@ const PAL = {
   b: '#5ab4ff', B: '#2f6fd6', c: '#b6ecff',
   n: '#c08048', N: '#7a4a26', t: '#f0cf96', f: '#ffd9b8',
   s: '#c8ccd8', S: '#7c8292', v: '#c39bff', V: '#8058d8',
+  // light / deep tones for the shaded 16px icons
+  a: '#fff3a6', A: '#c9781a', i: '#ff8a90', z: '#8e2232', j: '#b6ec8a', L: '#2c7430',
+  q: '#a9dcff', C: '#1f4fa8', m: '#fff0e2', u: '#e3a57c', x: '#5a3b2a', D: '#ffc27a',
 };
 const OUTLINE = '#3a2b35';
 const HALO = '#ffffff';
@@ -56,22 +59,81 @@ function speckle(seed, base, chars, density, rows = 10) {
   });
 }
 
+// ---------------------------------------------------------------- shaded 16px shapes
+// inside(u, v): u, v in -1..1 (v up). tones: [shine, light, fill, shade]. Light comes from the
+// top-left: lit rim top-left, shaded rim bottom-right, a small shine spot.
+function shaded(inside, tones, { n = 16, spot = [-0.45, 0.45, 0.16] } = {}) {
+  const [W, Lt, F, Dk] = tones;
+  const st = 2 / n;
+  return grid(n, n, (x, y) => {
+    const u = (x + 0.5) / n * 2 - 1, v = 1 - (y + 0.5) / n * 2;
+    if (!inside(u, v)) return '.';
+    if (spot && Math.hypot(u - spot[0], v - spot[1]) < spot[2]) return W;
+    if (!inside(u + st, v) || !inside(u, v - st) || !inside(u + st * 0.7, v - st * 0.7)) return Dk;
+    if (!inside(u - st, v) || !inside(u, v + st)) return Lt;
+    const l = (-u + v) * 0.5;
+    return l > 0.42 ? Lt : l < -0.4 ? Dk : F;
+  });
+}
+const inDisk = (r = 0.94) => (u, v) => u * u + v * v < r * r;
+const inHeart = (u, v) => { const X = u * 1.22, Y = v * 1.22 + 0.12; const a = X * X + Y * Y - 1; return a * a * a - X * X * Y * Y * Y <= 0; };
+const inDrop = (u, v) => Math.hypot(u, v + 0.3) < 0.64 || (v >= -0.3 && v < 0.97 && Math.abs(u) < 0.64 * (0.97 - v) / 1.27);
+function inPoly(pts) {
+  return (u, v) => {
+    let c = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const [xi, yi] = pts[i], [xj, yj] = pts[j];
+      if ((yi > v) !== (yj > v) && u < (xj - xi) * (v - yi) / (yj - yi) + xi) c = !c;
+    }
+    return c;
+  };
+}
+const STAR = inPoly(Array.from({ length: 10 }, (_, i) => { const a = Math.PI / 2 + i * Math.PI / 5, r = i % 2 ? 0.42 : 0.99; return [Math.cos(a) * r, Math.sin(a) * r - 0.06]; }));
+const BOLT = inPoly([[0.18, 0.98], [0.66, 0.98], [0.16, 0.16], [0.6, 0.16], [-0.34, -0.98], [-0.06, -0.1], [-0.5, -0.1]]);
+
+
+/** Pile of shaded ellipses: [{ x, y, rx, ry, rot, tones: [light, fill, shade], stripe? }] in 16px space. */
+function blobs(list, n = 16) {
+  return grid(n, n, (px, py) => {
+    const X = px + 0.5, Y = py + 0.5;
+    let out = '.';
+    for (const b of list) {
+      const c = Math.cos(b.rot || 0), s = Math.sin(b.rot || 0);
+      const dx = X - b.x, dy = Y - b.y;
+      const a = (dx * c + dy * s) / b.rx, w = (-dx * s + dy * c) / b.ry;
+      const d = a * a + w * w;
+      if (d > 1) continue;
+      const [Lt, F, Dk] = b.tones;
+      if (b.rim && d > 0.62) { out = b.rim; continue; }
+      if (b.stripe && Math.abs(a) < 0.78 && (Math.abs(w) < 0.16 || Math.abs(Math.abs(w) - 0.5) < 0.1)) { out = b.stripe; continue; }
+      const l = (-dx / b.rx - dy / b.ry);
+      out = d > 0.6 && l < 0 ? Dk : l > 0.55 ? Lt : F;
+    }
+    return out;
+  });
+}
+
 // ---------------------------------------------------------------- art
 const ART = {
-  coin: [
-    '....YYYY....',
-    '..YYyyyyYY..',
-    '.YyyyyyyyyY.',
-    '.YywyyYyyyY.',
-    'YywyyYYYyyyY',
-    'YywyyYyyyyyY',
-    'YyyyyYYYyyyY',
-    'YyyyyyyYyyyY',
-    '.YyyyYYYyyY.',
-    '.YyyyyYyyyY.',
-    '..YYyyyyYY..',
-    '....YYYY....',
-  ],
+  coin: (() => {
+    const base = shaded(inDisk(), ['w', 'a', 'y', 'Y']);
+    // raised inner ring + embossed hamster-coin mark
+    const ring = grid(16, 16, (x, y) => {
+      const u = (x + 0.5) / 8 - 1, v = 1 - (y + 0.5) / 8, d = Math.hypot(u, v);
+      if (d > 0.6 && d < 0.74) return (-u + v) > 0 ? 'Y' : 'a';
+      return ' ';
+    });
+    return over(over(base, ring), [
+      '', '', '', '', '',
+      '      AAAA',
+      '     A',
+      '     A',
+      '      AAA',
+      '         A',
+      '         A',
+      '     AAAA',
+    ]);
+  })(),
   food: [
     '............',
     '............',
@@ -86,34 +148,18 @@ const ART = {
     '...BBBBBB...',
     '............',
   ],
-  seeds: [
-    '.....dd.....',
-    '....dwwd....',
-    '....dwdd....',
-    '...ddwdwd...',
-    '...dwdwdd...',
-    '...ddwdwd...',
-    '...dwdwdd...',
-    '...ddwdwd...',
-    '....dwdd....',
-    '....ddwd....',
-    '.....dd.....',
-    '............',
-  ],
-  pellets: [
-    '............',
-    '............',
-    '............',
-    '.....nn.....',
-    '....nttn....',
-    '....nnnN....',
-    '..nn.NN.nn..',
-    '.nttn..nttn.',
-    '.nnnN..nnnN.',
-    '..NNnnnnNN..',
-    '....nttn....',
-    '.....NN.....',
-  ],
+  seeds: blobs([
+    { x: 11, y: 10.5, rx: 4.2, ry: 2.6, rot: 0.9, tones: ['S', 'd', 'd'], stripe: 'e', rim: 'k' },
+    { x: 7, y: 7.5, rx: 6.6, ry: 3.6, rot: -0.75, tones: ['S', 'd', 'd'], stripe: 'w', rim: 'k' },
+  ]),
+  pellets: blobs([
+    { x: 4.5, y: 11, rx: 3.1, ry: 2.7, tones: ['t', 'n', 'N'], rim: 'x' },
+    { x: 11.5, y: 11, rx: 3.1, ry: 2.7, tones: ['t', 'n', 'N'], rim: 'x' },
+    { x: 8, y: 11.5, rx: 3.1, ry: 2.7, tones: ['t', 'n', 'N'], rim: 'x' },
+    { x: 6, y: 7, rx: 3.1, ry: 2.7, tones: ['t', 'n', 'N'], rim: 'x' },
+    { x: 10.5, y: 7.5, rx: 3.1, ry: 2.7, tones: ['t', 'n', 'N'], rim: 'x' },
+    { x: 8.5, y: 3.8, rx: 3.1, ry: 2.7, tones: ['t', 'n', 'N'], rim: 'x' },
+  ]),
   veggie: [
     '.........g.g',
     '........gGg.',
@@ -128,34 +174,16 @@ const ART = {
     '.oO.........',
     '............',
   ],
-  fruit: [
-    '......N.....',
-    '......Ngg...',
-    '..rrr.Nrrr..',
-    '.rrwrrrrrrr.',
-    'rrwrrrrrrrrR',
-    'rwrrrrrrrrrR',
-    'rrrrrrrrrrrR',
-    'rrrrrrrrrrRR',
-    '.rrrrrrrrrR.',
-    '.rrrrrrrrRR.',
-    '..RrrRRrRR..',
-    '...RR..RR...',
-  ],
-  treat: [
-    '............',
-    '............',
-    '............',
-    'P..pppppp..P',
-    'PPppwwpppPPP',
-    'PPpwppppppPP',
-    'PPpppppppPPP',
-    'PPppppppPPPP',
-    'P..PPPPPP..P',
-    '............',
-    '............',
-    '............',
-  ],
+  fruit: over(shaded((u, v) => Math.hypot(u + 0.3, v + 0.1) < 0.64 || Math.hypot(u - 0.3, v + 0.1) < 0.64 || Math.hypot(u, v + 0.42) < 0.5,
+    ['w', 'i', 'r', 'R'], { spot: [-0.5, 0.2, 0.13] }), [
+    '        x',
+    '       xgg',
+    '       xggG',
+    '       x',
+  ]),
+  treat: shaded((u, v) => (u / 0.5) ** 2 + (v / 0.42) ** 2 < 1
+    || inPoly([[-0.4, 0], [-0.97, 0.52], [-0.97, -0.52]])(u, v)
+    || inPoly([[0.4, 0], [0.97, 0.52], [0.97, -0.52]])(u, v), ['w', 'm', 'p', 'P'], { spot: [-0.2, 0.18, 0.12] }),
   cheese: [
     '............',
     '.........yy.',
@@ -171,33 +199,21 @@ const ART = {
     'YYYYYYYYYYYY',
   ],
   nut: [
-    '......N.....',
-    '.....N......',
-    '..NnNnNnNN..',
-    '.NnNnNnNnNN.',
-    '.NNNNNNNNNN.',
-    '..oooooooO..',
-    '..owoooooO..',
-    '..ooooooOO..',
-    '...ooooOO...',
-    '....ooOO....',
-    '.....OO.....',
-    '............',
+    '.......xx.......',
+    '......xx........',
+    '...xnnnnnnnnx...',
+    '..xnNnNnNnNnNx..',
+    '..nNnNnNnNnNnN..',
+    '..xxxxxxxxxxxx..',
+    '...DDooooooooO..',
+    '...DwoooooooO...',
+    '...DooooooooO...',
+    '....DooooooO....',
+    '.....DooooOO....',
+    '......DooOO.....',
+    '.......OO.......',
   ],
-  water: [
-    '.....bb.....',
-    '.....bb.....',
-    '....bbbb....',
-    '....bbbb....',
-    '...bbbbbb...',
-    '..bbbbbbbb..',
-    '..bcbbbbbb..',
-    '.bcbbbbbbbb.',
-    '.bcbbbbbbbB.',
-    '.bbcbbbbbbB.',
-    '..bbbbbbBB..',
-    '...BBBBBB...',
-  ],
+  water: shaded(inDrop, ['w', 'q', 'b', 'B'], { spot: [-0.3, -0.05, 0.17] }),
   brush: [
     '.......kk...',
     '......knNk..',
@@ -227,18 +243,21 @@ const ART = {
     '............',
   ],
   hand: [
-    '...f.f.f....',
-    '...f.f.f.f..',
-    '...f.f.f.f..',
-    '...fffffff..',
-    '.f.fffffff..',
-    '.fffffffff..',
-    '..ffffffff..',
-    '..fffffff...',
-    '...ffffff...',
-    '...ffffff...',
-    '....ffff....',
-    '............',
+    '.......mf.......',
+    '....mf.mf.mf....',
+    '....mf.mf.mf....',
+    '....mf.mf.mf.mf.',
+    '....mf.mf.mf.mf.',
+    '....mf.mf.mf.mf.',
+    '....mfumfumfumf.',
+    '.mf.mffffffffff.',
+    '.mff.mfffffffff.',
+    '..mffmffffffffu.',
+    '...mfffffffffu..',
+    '....mffffffffu..',
+    '....mfffffffu...',
+    '.....ffffffu....',
+    '.....uuuuuu.....',
   ],
   pet: [
     '...rr..rr...',
@@ -269,32 +288,34 @@ const ART = {
     '.....NN.....',
   ],
   shop: [
-    '....NNNN....',
-    '...N____N...',
-    '...N____N...',
-    '.oooooooooo.',
-    '.owooooooOO.',
-    '.owooyyooOO.',
-    '.oooyYYyoOO.',
-    '.oooyYYyoOO.',
-    '.ooooyyooOO.',
-    '.ooooooooOO.',
-    '.oooooooooO.',
-    '..OOOOOOOO..',
+    '......xxxx......',
+    '.....x____x.....',
+    '.....x____x.....',
+    '..DDDDDDDDDDDD..',
+    '..DooooooooooO..',
+    '..DooooooooooO..',
+    '..DoooooyyoooO..',
+    '..DooooyaYyooO..',
+    '..DooooyYYyooO..',
+    '..DoooooyyoooO..',
+    '..DooooooooooO..',
+    '..DooooooooooO..',
+    '..OOOOOOOOOOOO..',
   ],
   bag: [
-    '....GGGG....',
-    '...G____G...',
-    '..gggggggg..',
-    '.gllggggggG.',
-    '.glgggggggG.',
-    '.gggyyyyggG.',
-    '.gggyYYyggG.',
-    '.gggyyyyggG.',
-    '.gggggggggG.',
-    '.ggggggggGG.',
-    '.gGGGGGGGGG.',
-    '............',
+    '.....LLLLLL.....',
+    '....L______L....',
+    '...jjjjjjjjjj...',
+    '..jjggggggggGL..',
+    '..jgggggggggGL..',
+    '..jggaaaaaaggL..',
+    '..jggayyyyAggL..',
+    '..jggaykkyAggL..',
+    '..jggayyyyAggL..',
+    '..jggAAAAAAggL..',
+    '..jgggggggggGL..',
+    '..jgggggggggGL..',
+    '..LLLLLLLLLLLL..',
   ],
   mouse_l: [
     '...ooo_www..',
@@ -325,88 +346,66 @@ const ART = {
     '............',
   ],
   car: [
-    '............',
-    '............',
-    '...rrrrrr...',
-    '..rcccrccr..',
-    '.rrcccrcccr.',
-    'rrrrrrrrrrrr',
-    'rwrrrrrrrrry',
-    'rrrrrrrrrrrr',
-    'RdddRRRRdddR',
-    '.dsd....dsd.',
-    '.ddd....ddd.',
-    '............',
+    '................',
+    '................',
+    '................',
+    '.....iiiiiii....',
+    '....irqqkqqqi...',
+    '...irqqqkqqqqr..',
+    '..irrqqqkqqqqrr.',
+    '.iiiiiiiiiiiiiri',
+    'irrrrrrrkrrrrrra',
+    'irrrrrrrkrrrrrrr',
+    'zrrrrrrrkrrrrrrz',
+    'zzzddzzzzzzddzzz',
+    '..dssd....dssd..',
+    '..dssd....dssd..',
+    '...dd......dd...',
   ],
-  heart: [
-    '............',
-    '.rrrr..rrrr.',
-    'rrwwrrrrrrrr',
-    'rwwrrrrrrrrR',
-    'rwrrrrrrrrrR',
-    'rrrrrrrrrrRR',
-    '.rrrrrrrrRR.',
-    '..rrrrrrRR..',
-    '...rrrrRR...',
-    '....rrRR....',
-    '.....RR.....',
-    '............',
-  ],
-  hp: [
-    '............',
-    '.rrrr..rrrr.',
-    'rrwwrrrrrrrr',
-    'rwwrrwwrrrrR',
-    'rwrrrwwrrrrR',
-    'rrrwwwwwwrRR',
-    '.rrwwwwwwRR.',
-    '..rrrwwrRR..',
-    '...rrwwRR...',
-    '....rrRR....',
-    '.....RR.....',
-    '............',
-  ],
-  energy: [
-    '......yyyy..',
-    '.....yyyY...',
-    '....yyyY....',
-    '...yyyY.....',
-    '..yyyyyyyy..',
-    '.....yyyY...',
-    '....yyyY....',
-    '...yyyY.....',
-    '...yyY......',
-    '..yyY.......',
-    '..yY........',
-    '............',
-  ],
+  heart: shaded(inHeart, ['w', 'i', 'r', 'R'], { spot: [-0.5, 0.42, 0.15] }),
+  hp: over(shaded(inHeart, ['w', 'i', 'r', 'R'], { spot: [-0.55, 0.45, 0.12] }), [
+    '', '', '', '',
+    '       ww',
+    '       ww',
+    '     wwwwww',
+    '     wwwwww',
+    '       ww',
+    '       ww',
+  ]),
+  energy: shaded(BOLT, ['w', 'a', 'y', 'A'], { spot: null }),
   home: [
-    '.....rr.....',
-    '....rrrr....',
-    '...rrrrrr...',
-    '..rrrrrrrr..',
-    '.rrrrrrrrrr.',
-    'RRRRRRRRRRRR',
-    '.tttttttttt.',
-    '.tccttttttt.',
-    '.tcctttNNtt.',
-    '.ttttttNNtt.',
-    '.ttttttNNtt.',
-    '.ttttttNNtt.',
+    '.......ii.......',
+    '......irri......',
+    '.....irrrri.....',
+    '....irrrrrri....',
+    '...irrrrrrrri...',
+    '..irrrrrrrrrrR..',
+    '.irrrrrrrrrrrrR.',
+    'zzzzzzzzzzzzzzzz',
+    '.mttttttttttttu.',
+    '.mtqqttttxxxttu.',
+    '.mtqCttttxxxttu.',
+    '.mttttttxxaxttu.',
+    '.mttttttxxxxttu.',
+    '.mttttttxxxxttu.',
+    '.uuuuuuuxxxxuuu.',
   ],
   medicine: [
-    '....SSSS....',
-    '....ssss....',
-    '...wwwwww...',
-    '..wwwwwwww..',
-    '..wwwrrwww..',
-    '..wwwrrwww..',
-    '..wrrrrrrw..',
-    '..wrrrrrrw..',
-    '..wwwrrwww..',
-    '..wwwrrwww..',
-    '..wwwwwwww..',
-    '...eeeeee...',
+    '................',
+    '.....CCCCCC.....',
+    '.....CbqbbC.....',
+    '.....CCCCCC.....',
+    '......weew......',
+    '....wwwwwwwe....',
+    '...wwwwwwwwwe...',
+    '...wwwwrrwwwe...',
+    '...wwwwrrwwwe...',
+    '...wwrrrrrrwe...',
+    '...wwrrrrrrwe...',
+    '...wwwwrrwwwe...',
+    '...wwwwrrwwwe...',
+    '...wwwwwwwwwe...',
+    '....eeeeeeee....',
   ],
   bandage: [
     '............',
@@ -666,27 +665,47 @@ const ART = {
   floor_grass: () => speckle(11, 'l', 'gGgy', 0.45),
   floor_wood: () => grid(12, 12, (x, y) => (y < 1 || y > 10 ? '.' : (y % 3 === 0 ? 'N' : ((x + y * 5) % 9 === 0 ? 'N' : 'n')))),
   floor_cotton: () => speckle(5, 'w', 'eep', 0.3),
-  info: () => over(disk('b', 'B', false), [
+  globe: grid(16, 16, (x, y) => {
+    const u = (x + 0.5) / 8 - 1, v = 1 - (y + 0.5) / 8, r = Math.hypot(u, v);
+    if (r > 0.97) return '.';
+    if (r > 0.82) return 'C';
+    if (Math.hypot(u + 0.38, v - 0.42) < 0.15) return 'w';
+    const land = Math.sin(u * 4.2 + 1) * Math.cos(v * 3.6) + Math.sin(v * 5 + u * 2) * 0.5 > 0.5;
+    return land ? (u + v < 0 ? 'G' : 'g') : (u - v > 0.7 ? 'B' : 'b');
+  }),
+  gear: shaded((u, v) => {
+    const r = Math.hypot(u, v), a = Math.atan2(v, u) + 0.2;
+    const tooth = Math.cos(a * 8) > 0.15;              // 8 square-ish teeth
+    return r < (tooth ? 0.97 : 0.74) && r > 0.3;
+  }, ['w', 's', 's', 'S'], { spot: [-0.45, 0.5, 0.1] }),
+  info: over(shaded(inDisk(), ['w', 'q', 'b', 'C'], { spot: [-0.62, 0.3, 0.12] }), [
     '',
     '',
-    '     ww',
-    '     ww',
     '',
-    '    www',
-    '     ww',
-    '     ww',
-    '     ww',
-    '    wwww',
+    '       ww',
+    '       ww',
+    '',
+    '      www',
+    '       ww',
+    '       ww',
+    '       ww',
+    '       ww',
+    '      wwww',
   ]),
-  close: () => over(disk('r', 'R', false), [
-    '',
-    '',
-    '   ww  ww',
-    '    wwww',
-    '     ww',
-    '    wwww',
-    '   ww  ww',
-  ]),
+  close: [
+    '............',
+    '.rr......rr.',
+    '.rwr....rrR.',
+    '..rwr..rrR..',
+    '...rwrrrR...',
+    '....rrrR....',
+    '....rrrR....',
+    '...rrRrrR...',
+    '..rrR..rrR..',
+    '.rrR....rrR.',
+    '.RR......RR.',
+    '............',
+  ],
   trash: [
     '....SSSS....',
     '.SSSSSSSSSS.',
@@ -727,33 +746,22 @@ const ART = {
     '....bbbb....',
     '.....bb.....',
   ],
-  star: [
-    '.....yy.....',
-    '.....yy.....',
-    '....yyyy....',
-    'yyyyywyyyyyy',
-    '.yyyywyyyyY.',
-    '..yyyyyyyY..',
-    '...yyyyyY...',
-    '...yyyyyY...',
-    '..yyyyyyyY..',
-    '..yyY..yyY..',
-    '.yyY....yY..',
-    '............',
-  ],
+  star: shaded(STAR, ['w', 'a', 'y', 'A'], { spot: [-0.12, 0.42, 0.12] }),
   skull: [
-    '...wwwwww...',
-    '..wwwwwwww..',
-    '.wwwwwwwwwe.',
-    '.wwwwwwwwwe.',
-    '.wkkwwwwkke.',
-    '.wkkwwwwkke.',
-    '.wwwwkkwwwe.',
-    '..wwwwwwwe..',
-    '...wkwkwk...',
-    '...wwwwww...',
-    '............',
-    '............',
+    '................',
+    '....wwwwwww.....',
+    '...wwwwwwwwwe...',
+    '..wwwwwwwwwwwe..',
+    '..wwwwwwwwwwwe..',
+    '..wkkkwwwkkkwe..',
+    '..wkkkwwwkkkwe..',
+    '..wwkwwwwwkwwe..',
+    '..ewwwwkwwwwee..',
+    '...eewwkwwwee...',
+    '....wwwwwwwe....',
+    '....wkwkwkwe....',
+    '....wwwwwwwe....',
+    '.....eeeeee.....',
   ],
   friend: [
     '...NNNNNN...',
@@ -837,17 +845,19 @@ const ART = {
     '',
     '     ww',
   ]),
-  question: () => over(disk('b', 'B', false), [
+  question: over(shaded(inDisk(), ['w', 'q', 'b', 'C'], { spot: [-0.62, 0.3, 0.12] }), [
     '',
     '',
-    '    wwww',
-    '   ww  ww',
+    '',
+    '      wwww',
+    '     ww  ww',
+    '         ww',
+    '        ww',
     '       ww',
-    '      ww',
-    '     ww',
-    '     ww',
+    '       ww',
     '',
-    '     ww',
+    '       ww',
+    '       ww',
   ]),
   check: [
     '............',
@@ -891,6 +901,18 @@ const ART = {
     '......Y.....',
     '............',
   ],
+  // gourmet mix: nuts, seeds, herbs and a sparkle
+  premium: () => over(blobs([
+    { x: 4.5, y: 11.5, rx: 3, ry: 2.6, tones: ['D', 'o', 'O'], rim: 'x' },
+    { x: 11.5, y: 11.5, rx: 3, ry: 2.6, tones: ['j', 'g', 'G'], rim: 'L' },
+    { x: 8, y: 12, rx: 3, ry: 2.6, tones: ['t', 'n', 'N'], rim: 'x' },
+    { x: 6, y: 7.5, rx: 3, ry: 2.6, tones: ['a', 'y', 'Y'], rim: 'A' },
+    { x: 10.5, y: 8, rx: 3, ry: 2.6, tones: ['m', 'p', 'P'], rim: 'z' },
+  ]), [
+    '            a',
+    '           aaa',
+    '            a',
+  ]),
   gift: [
     '...rr..rr...',
     '....rrrr....',
@@ -996,84 +1018,81 @@ const ART = {
 
 // mood faces
 const FACE = {
-  happy: ['y', 'Y', [
-    '', '', '',
-    '   k    k',
-    '  k k  k k',
-    '',
-    '  p      p',
-    '   k    k',
-    '    kkkk',
-  ]],
-  ok: ['y', 'Y', [
-    '', '', '',
-    '   kk  kk',
-    '   kk  kk',
-    '',
-    '',
-    '',
-    '    kkkk',
-  ]],
-  sad: ['c', 'b', [
-    '', '', '',
-    '  k      k',
-    '   kk  kk',
-    '   kk  kk',
-    '  b',
-    '  b',
-    '    kkkk',
-    '   k    k',
-  ]],
-  hurt: ['o', 'O', [
-    '', '', '',
-    '  k      k',
-    '   k    k',
-    '  k      k',
-    '',
-    '',
-    '   kwkwk',
-    '',
-  ]],
-  scared: ['c', 'b', [
+  happy: [['w', 'a', 'y', 'Y'], [
+    '', '', '', '', '',
+    '    kk    kk',
+    '   k  k  k  k',
     '', '',
-    '          b',
-    '  www  www',
-    '  wkw  wkw',
-    '  www  www',
-    '',
-    '     kk',
-    '     kk',
+    '   p        p',
+    '    k      k',
+    '     kkkkkk',
   ]],
-  angry: ['r', 'R', [
+  ok: [['w', 'a', 'y', 'Y'], [
+    '', '', '', '', '',
+    '    kk    kk',
+    '    kk    kk',
+    '    kk    kk',
+    '', '', '',
+    '     kkkkkk',
+  ]],
+  sad: [['w', 'q', 'c', 'b'], [
+    '', '', '', '',
+    '   k        k',
+    '    kk    kk',
+    '    kk    kk',
+    '    kk    kk',
+    '   b',
+    '   b',
+    '     kkkkkk',
+    '    k      k',
+  ]],
+  hurt: [['w', 'D', 'o', 'O'], [
+    '', '', '', '', '',
+    '   k k    k k',
+    '    k      k',
+    '   k k    k k',
     '', '',
-    '  k      k',
-    '   kk  kk',
-    '   kk  kk',
-    '',
-    '',
-    '    kkkk',
-    '   k    k',
+    '    kwkwkwkk',
   ]],
-  sleepy: ['y', 'Y', [
-    '', '', '',
-    '',
-    '  kkk  kkk',
-    '',
-    '',
-    '     kk',
-    '',
+  scared: [['w', 'q', 'c', 'b'], [
+    '', '',
+    '            b',
+    '            b',
+    '   www    www',
+    '   wkw    wkw',
+    '   www    www',
+    '', '',
+    '       kk',
+    '      k  k',
+    '       kk',
   ]],
-  dead: ['s', 'S', [
+  angry: [['w', 'i', 'r', 'R'], [
+    '', '', '', '',
+    '   kk      kk',
+    '     kk  kk',
+    '    kk    kk',
+    '    kk    kk',
+    '', '',
+    '     kkkkkk',
+    '    k      k',
+  ]],
+  sleepy: [['w', 'a', 'y', 'Y'], [
+    '', '', '', '', '', '',
+    '   kkk    kkk',
     '', '', '',
-    '  k k  k k',
-    '   k    k',
-    '  k k  k k',
-    '',
-    '',
-    '   kkkkkk',
+    '       kk',
+    '       kk',
+  ]],
+  dead: [['w', 'e', 's', 'S'], [
+    '', '', '', '', '',
+    '   k k    k k',
+    '    k      k',
+    '   k k    k k',
+    '', '', '',
+    '    kkkkkkkk',
   ]],
 };
-for (const [m, [fill, edge, ov]] of Object.entries(FACE)) ART['mood_' + m] = () => over(disk(fill, edge, true), ov);
+for (const [m, [tones, ov]] of Object.entries(FACE)) ART['mood_' + m] = () => over(shaded(inDisk(), tones, { spot: [-0.6, 0.45, 0.11] }), ov);
 
 // hamster sprite (side view, facing right). H = fur, h = patch/stripe, B = belly, k = eye, p = pink
 const HAMSTER = [
@@ -1207,21 +1226,49 @@ const ALIAS = {
 };
 const KEYS = [...Object.keys(BASE), ...Object.keys(ALIAS)].sort((a, b) => b.length - a.length);
 
-/** Resolve an icon name to an SVG string. Unknown names fall back gracefully. */
-export function iconSvg(name) {
-  if (!name) return BASE.unknown;
-  if (typeof name !== 'string') return BASE.unknown;
-  if (name.trimStart().startsWith('<')) return name; // raw SVG/HTML passed through
+/** Resolve an icon name to its key in ART / BASE (unknown -> 'unknown'). */
+function resolveKey(name) {
+  if (!name || typeof name !== 'string') return 'unknown';
   const key = name.toLowerCase().trim().replace(/[\s-]+/g, '_');
-  if (BASE[key]) return BASE[key];
-  if (ALIAS[key]) return BASE[ALIAS[key]];
-  if (key.startsWith('hamster_')) return BASE.hamster;
-  if (key.startsWith('mood_')) return BASE.mood_ok;
+  if (BASE[key]) return key;
+  if (ALIAS[key] && BASE[ALIAS[key]]) return ALIAS[key];
+  if (key.startsWith('hamster_')) return 'hamster';
+  if (key.startsWith('mood_')) return 'mood_ok';
   // fuzzy: contains a known key ("seeds_deluxe" -> seeds, "big_wheel" -> wheel)
   for (const k of KEYS) {
-    if (k.length >= 3 && key.includes(k)) return BASE[k] || BASE[ALIAS[k]];
+    if (k.length >= 3 && key.includes(k)) return BASE[k] ? k : (BASE[ALIAS[k]] ? ALIAS[k] : 'unknown');
   }
-  return BASE.unknown;
+  return 'unknown';
+}
+
+/** Resolve an icon name to an SVG string. Unknown names fall back gracefully. */
+export function iconSvg(name) {
+  if (typeof name === 'string' && name.trimStart().startsWith('<')) return name; // raw SVG/HTML passed through
+  return BASE[resolveKey(name)] || BASE.unknown;
+}
+
+/** The icon's pixels with their dark outline (no white halo): { w, h, px: [[x, y, '#rrggbb'], ...] }.
+ *  Used to extrude icons into little 3D voxel models (shop preview). */
+export function iconPixels(name) {
+  const def = ART[resolveKey(name)] || ART.unknown;
+  const rows = typeof def === 'function' ? def() : Array.isArray(def) ? def : def.rows;
+  const pal = def && def.pal ? { ...PAL, ...def.pal } : PAL;
+  const h = rows.length, w = Math.max(...rows.map((r) => r.length));
+  const g = Array.from({ length: h + 2 }, () => Array(w + 2).fill(null));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const ch = rows[y][x] || '.';
+    if (ch !== '.' && ch !== ' ' && ch !== '_') g[y + 1][x + 1] = pal[ch] || OUTLINE;
+  }
+  const px = [];
+  for (let y = 0; y < h + 2; y++) for (let x = 0; x < w + 2; x++) {
+    let c = g[y][x];
+    if (!c) {
+      const n = (xx, yy) => yy >= 0 && yy < h + 2 && xx >= 0 && xx < w + 2 && g[yy][xx];
+      if (n(x - 1, y) || n(x + 1, y) || n(x, y - 1) || n(x, y + 1)) c = OUTLINE;
+    }
+    if (c) px.push([x, y, c]);
+  }
+  return { w: w + 2, h: h + 2, px };
 }
 export function hamsterIcon(breed) { return BASE['hamster_' + breed] || BASE.hamster; }
 export function moodIcon(mood) { return BASE['mood_' + mood] || BASE.mood_ok; }

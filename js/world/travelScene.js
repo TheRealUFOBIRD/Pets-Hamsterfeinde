@@ -2,6 +2,7 @@
 // Hamsters sit in an open carrier on your lap; grab & throw them around the car, roll the side
 // window down and... yeah. Throwing one through the open window loses it (returns next day).
 import * as THREE from 'three';
+import { renderLook } from '../gfx/look.js';
 import * as travelGfx from '../gfx/travel.js';
 import * as hamsterGfx from '../gfx/hamster.js';
 import * as fxGfx from '../gfx/fx.js';
@@ -71,7 +72,7 @@ export class TravelScene {
 
   // ------------------------------------------------------------ Scene interface
   enter() {
-    const friend = data.FRIENDS?.[this.friendId];
+    const friend = data.FRIENDS?.[this.friendId] || data.PLACES?.[this.friendId];
     this.duration = this.direction === 'home' ? 10 : (friend?.travelSeconds || 15);
     this.elapsed = 0;
     this.arrived = false;
@@ -81,6 +82,9 @@ export class TravelScene {
     this.scene = new THREE.Scene();
     this.set = safe(travelGfx, 'createTravelSet') || fallbackSet();
     this.scene.add(this.set.object3D);
+    // the cabin would shadow itself completely: only the world outside casts shadows
+    this.set.carGroup?.traverse((o) => { if (o.isMesh) o.userData.noShadow = true; });
+    this.scene.userData.shadowSize = 30;
     let hasLight = false;
     this.set.object3D.traverse((o) => { if (o.isLight) hasLight = true; });
     if (!hasLight) {
@@ -133,7 +137,7 @@ export class TravelScene {
     this.engine = safe(audio, 'loop', 'car_engine', { volume: 0.45 });
     this.wind = safe(audio, 'loop', 'wind', { volume: 0 });
     safe(ui, 'meter', 'trip', 'Trip', 0);
-    safe(ui, 'hint', 'Grab & fling the hamsters around. Window button: roll it down...');
+    safe(ui, 'hint', this.records.length ? 'Grab & fling the hamsters around. Window button: roll it down...' : 'Empty carrier. Enjoy the ride!');
     this._makeButton();
     // the hotbar only offers turning back (on the way there)
     safe(ui, 'setInventory', null);
@@ -141,7 +145,7 @@ export class TravelScene {
     safe(ui, 'setCageStatus', null);
     safe(ui, 'setToolbar', this.direction === 'home' || !this.onCancel ? [] : [{ id: 'cancel', label: 'Turn back', icon: 'home' }], (id) => { if (id === 'cancel') this.cancelTrip(); });
     const fname = friend?.name || 'your friend';
-    this._say(this.direction === 'home' ? 'Home we go. Try not to lose anyone.' : `Off to ${fname}'s! Buckle up.`, true);
+    this._say(this.direction === 'home' ? 'Home we go. Try not to lose anyone.' : (friend?.goText || `Off to ${fname}'s! Buckle up.`), true);
   }
 
   exit() {
@@ -164,7 +168,7 @@ export class TravelScene {
     this.camera.updateProjectionMatrix();
   }
 
-  render(renderer) { if (this.scene) renderer.render(this.scene, this.camera); }
+  render(renderer) { if (this.scene) renderLook(renderer, this.scene, this.camera); }
 
   // ------------------------------------------------------------ geometry
   _setupGeometry() {

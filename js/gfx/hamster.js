@@ -200,14 +200,20 @@ function noise3(seed) {
 // (CC BY 2.5, see CREDITS.md). Breed colours and markings come from the reference shots.
 let FUR_DETAIL = null; const DW = 256, DH = 128;
 const furCache = new Map();
+let furDone = () => {};
+/** Resolves once the fur photo is loaded and painted into every hamster texture (loading screen). */
+export const furReady = new Promise((res) => { furDone = res; });
+if (typeof Image === 'undefined') furDone();
 if (typeof Image !== 'undefined') {
   const im = new Image();
+  im.onerror = () => furDone();
   im.onload = () => {
     const c = document.createElement('canvas'); c.width = DW; c.height = DH;
     const x = c.getContext('2d'); x.drawImage(im, 0, 0, DW, DH);
     const d = x.getImageData(0, 0, DW, DH).data; FUR_DETAIL = new Float32Array(DW * DH);
     for (let i = 0; i < DW * DH; i++) FUR_DETAIL[i] = d[i * 4] / 128;
     for (const e of furCache.values()) { paintFur(e.ctx, e.breed, e.seed); e.t.needsUpdate = true; }
+    furDone();
   };
   im.src = new URL('../../assets/textures/hamster_fur.png', import.meta.url).href;
 }
@@ -855,7 +861,7 @@ class HamsterModel {
 
   update(dt) {
     dt = Math.min(dt, 0.1);
-    this.time += dt; this.animTime += dt; this.blendT = (this.blendT || 0) + dt;
+    this.time += dt; this.animTime += dt * (this.animRate ?? 1); this.blendT = (this.blendT || 0) + dt;
     const def = this.animDef, o = this.animOpts;
     if (def.beats) {
       while (this.beatsFired < def.beats.length && this.animTime >= def.beats[this.beatsFired]) {

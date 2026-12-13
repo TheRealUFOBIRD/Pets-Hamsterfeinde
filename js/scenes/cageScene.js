@@ -1,5 +1,6 @@
 // The main 3D scene: a room with a cage and hamsters. Used for the player's home and for friends' homes.
 import * as THREE from 'three';
+import { renderLook } from '../gfx/look.js';
 import { getAspect, toScreen, canvas } from '../core/renderer.js';
 import { scenes } from '../core/scenes.js';
 import { bus } from '../core/events.js';
@@ -20,11 +21,13 @@ import { state, saveGame, uid } from '../game/state.js';
 import * as sim from '../game/sim.js';
 import { addMoney } from '../game/economy.js';
 import { CAGES, FRIENDS, ITEMS, FOODS, DRINKS, TOOLS, TREATS, MEDICINE } from '../game/data.js';
-import { openShopFlow } from './shopFlow.js';
 import { CleaningGame, cleaningBlocked } from '../world/cleaningGame.js';
+import { addOutline, renderOutlines } from '../gfx/outline.js';
 
 const TMP = new THREE.Vector3();
 const RAY = new THREE.Raycaster();
+const TREAT_FLICK_SPEED = 9;   // world units/s at release before a dragged treat counts as thrown
+
 
 export class CageScene {
   /** @param {{ owner: 'player'|string, visitors?: object[], onLeave?: Function, onMenu?: Function, onVisit?: Function }} opts */
@@ -201,6 +204,7 @@ export class CageScene {
     this.cage.object3D.position.copy(this.room.cageAnchor);
     this.scene.add(this.cage.object3D);
     this.cage.object3D.updateMatrixWorld(true);
+    this.scene.userData.shadowSize = Math.max(this.cage.size.w, this.cage.size.d) * 0.5 + 4;   // sun shadow map fits the cage
     const half = { w: this.cage.size.w / 2 - 0.6, d: this.cage.size.d / 2 - 0.6 };
     for (const it of cs.items) {
       it.x = THREE.MathUtils.clamp(it.x, -half.w, half.w);
@@ -275,7 +279,6 @@ export class CageScene {
     if (this.isHome) {
       return [
         { id: 'hand', label: 'Hand', icon: 'hand', active: this.tool === 'hand' },
-        { id: 'shop', label: 'Shop', icon: 'shop' },
         { id: 'visit', label: 'Visit', icon: 'car' },
         { id: 'menu', label: 'Menu', icon: 'info' },
       ];
@@ -309,7 +312,6 @@ export class CageScene {
         break;
       }
       case 'build': return this.tool === 'build' ? this.onToolbar('hand') : this.enterBuild();
-      case 'shop': return openShopFlow(this);
       case 'visit': return this.opts.onVisit?.();
       case 'menu': return this.opts.onMenu?.();
       case 'treatfriend': return this.giveTreatTo(this.selectedRecord());
@@ -324,7 +326,7 @@ export class CageScene {
     const foods = Object.entries(state.inventory.food || {}).filter(([, n]) => n > 0);
     if (!foods.length) {
       sfx('ui_error');
-      ui.toast('No food left! Buy some in the Shop.', 'bad');
+      ui.toast('No food left! Get some at the Market.', 'bad');
       return;
     }
     const id = await ui.openList({
@@ -429,7 +431,7 @@ export class CageScene {
   async giveTreatTo(rec) {
     if (!rec) { ui.toast('Tap a hamster first!', 'info'); return; }
     const treats = Object.entries(state.inventory.treats || {}).filter(([, n]) => n > 0);
-    if (!treats.length) { sfx('ui_error'); return ui.toast('No treats! Buy some in the Shop.', 'bad'); }
+    if (!treats.length) { sfx('ui_error'); return ui.toast('No treats! Get some at the Market.', 'bad'); }
     const id = await ui.openList({ title: `Treat for ${rec.name}`, items: treats.map(([tid, n]) => ({ id: tid, label: `${TREATS[tid]?.name || tid} ×${n}`, desc: TREATS[tid]?.desc, icon: TREATS[tid]?.icon || 'treat' })), cancelLabel: 'Cancel' });
     if (!id) return;
     const r = sim.giveTreat(rec, id);
@@ -820,7 +822,7 @@ export class CageScene {
     ui.hideHamsterPanel();
     this.cleaning = new CleaningGame(this, (r) => {
       this.cleaning = null;
-      if (r.used) ui.toast(r.left > 0 ? `The brush has ${r.left} cleaning${r.left === 1 ? '' : 's'} left.` : 'That brush is worn out now. Buy a new one in the Shop.', 'good');
+      if (r.used) ui.toast(r.left > 0 ? `The brush has ${r.left} cleaning${r.left === 1 ? '' : 's'} left.` : 'That brush is worn out now. Get a new one at the Market.', 'good');
       this.refreshInventory();
       this.refreshCards(true);
       this.setTool('hand');
@@ -856,7 +858,10 @@ export class CageScene {
       if ((inv.treats[slot.id] || 0) <= 0) return;
       inv.treats[slot.id]--;
       const mesh = this.carryMesh(slot);
-      const thrown = res.velocity.lengthSq() > 0.01;
+      // only a real flick throws it; moving the mouse while letting go still drops it right on
+      // the green marker under the pointer (the old 2 units/s cut-off turned ordinary drops into
+      // little throws that landed somewhere else)
+      const thrown = res.swingSpeed > TREAT_FLICK_SPEED && res.velocity.lengthSq() > 0.01;
       if (thrown) {
         // flung: it flies from the hand
         this.projectiles.spawnProjectile({ kind: 'treat', id: slot.id, mesh, position: res.position, velocity: res.velocity, radius: 0.2 });
@@ -1073,14 +1078,14 @@ export class CageScene {
       ...placeable.map(([type, n]) => ({ id: type, label: `${ITEMS[type]?.name || type} ×${n}`, desc: ITEMS[type]?.desc, icon: ITEMS[type]?.icon || type })),
     ];
     if (!items.length) {
-      ui.toast('Your storage is empty — buy items in the Shop. You can still rearrange the cage.', 'info');
+      ui.toast('Your storage is empty — buy items at the Market. You can still rearrange the cage.', 'info');
       return;
     }
     const pickType = await ui.openList({ title: `Place an item (${this.cageState.items.length}/${max})`, items, cancelLabel: 'Just rearrange' });
     if (!pickType || this.tool !== 'build') return;
     if (this.cageState.items.length >= max) {
       sfx('ui_error');
-      ui.toast('The cage is full! Upgrade to a bigger cage in the Shop.', 'bad');
+      ui.toast('The cage is full! Get a bigger cage at the Market.', 'bad');
       return;
     }
     this.startPlacing({ type: pickType, isNew: true });
@@ -1202,7 +1207,7 @@ export class CageScene {
     const max = CAGES[this.cageState.tier]?.maxItems ?? 8;
     if (this.cageState.items.length >= max) {
       sfx('ui_error');
-      ui.toast('The cage is full! Upgrade to a bigger cage in the Shop.', 'bad');
+      ui.toast('The cage is full! Get a bigger cage at the Market.', 'bad');
       return;
     }
     this.hand.cancel();
@@ -1218,23 +1223,18 @@ export class CageScene {
     if (!hitItem) return;
     const rec = this.cageState.items.find((i) => i.uid === hitItem.uid);
     if (!rec) return;
-    sfx('ui_open');
+    sfx('ui_select');
     const essential = rec.type === 'food_bowl' || rec.type === 'water_bottle';
-    const choice = await ui.contextMenu(p.x, p.y, [
-      { id: 'move', label: 'Move', icon: 'move' },
-      { id: 'rotate', label: 'Rotate', icon: 'rotate' },
-      { id: 'store', label: 'Store', icon: 'trash', disabled: essential, desc: essential ? 'Your hamsters need this!' : '' },
-    ], ITEMS[rec.type]?.name || rec.type);
+    const unOutline = addOutline(hitItem.object3D);   // highlighted border while its menu is open
+    let choice;
+    try {
+      choice = await ui.contextMenu(p.x, p.y, [
+        { id: 'move', label: 'Edit', icon: 'move' },
+        { id: 'store', label: 'Store', icon: 'trash', disabled: essential, desc: essential ? 'Your hamsters need this!' : '' },
+      ], ITEMS[rec.type]?.name || rec.type);
+    } finally { unOutline(); }
     if (!choice) return;
     if (choice === 'move') this.startPlacing({ type: rec.type, isNew: false, uid: rec.uid });
-    if (choice === 'rotate') {
-      rec.rot = (rec.rot || 0) + Math.PI / 2;
-      this.cage.removeItem(hitItem);
-      this.cage.addItem(hitItem, rec.x, rec.z, rec.rot);
-      sfx('place');
-      this.refreshColliders();
-      saveGame();
-    }
     if (choice === 'store') {
       this.cage.removeItem(hitItem);
       this.itemByUid.delete(rec.uid);
@@ -1433,9 +1433,57 @@ export class CageScene {
   // ---------------------------------------------------------------- per-frame
   getUses() {
     if (!this.usesCache) this.usesCache = this.cage.getUsePoints();
+    // brains need to know an empty bowl / bottle (go there, look sad, beg) — refreshed every call
+    const cs = this.cageState;
+    for (const u of this.usesCache) {
+      const type = u.item?.type;
+      if (u.kind === 'eat' && type === 'food_bowl') u.empty = !((cs?.bowl?.fill ?? 1) > 0.001);
+      else if (u.kind === 'drink' && type === 'water_bottle') u.empty = !((cs?.water ?? 1) > 0.001);
+    }
     const b = this.cage.getBounds();
     const treats = this.projectiles.getFloorTreats().filter((t) => t.x > b.minX && t.x < b.maxX && t.z > b.minZ && t.z < b.maxZ && t.y < b.floorY + 1);
     return treats.length ? this.usesCache.concat(treats) : this.usesCache;
+  }
+
+  /**
+   * Hamster ↔ hamster shoves. A brain asks for one with an intent event
+   * { type: 'push', targetId, strength 0..1, dir, hop?, noRetaliate? }; it becomes a real impulse on
+   * the target entity here (knockback → tumbles ~0.5–1.2 units; hop → small upright bump in a fight),
+   * then the target brain hears onEvent('pushed', ...). Tuning: PUSH_* below.
+   */
+  applyHamsterPushes() {
+    const PUSH_H = [3.6, 3.0], PUSH_UP = [3.0, 1.6];   // knockback: horizontal / vertical = base + strength * k
+    const HOP_H = [1.2, 2.0], HOP_UP = [2.6, 1.2];     // fight bump
+    for (const e of this.entities) {
+      const it = e.intent;
+      if (!it || !it.events || !it.events.length || it._pushesDone) continue;
+      it._pushesDone = true;
+      for (const ev of it.events) {
+        if (ev?.type !== 'push') continue;
+        const t = this.entities.find((x) => x.record.id === ev.targetId);
+        if (!t || t === e || t.outside || !t.record.alive) continue;
+        if (!['ground', 'using', 'dazed'].includes(t.state)) continue;   // not held / flying / inside a house
+        let dx = t.position.x - e.position.x, dz = t.position.z - e.position.z;
+        let d = Math.hypot(dx, dz);
+        if (d > 2.2) continue;                                          // got away in the meantime
+        if (d < 1e-3) { dx = ev.dir?.x ?? 1; dz = ev.dir?.z ?? 0; d = Math.hypot(dx, dz) || 1; }
+        dx /= d; dz /= d;
+        const s = Math.min(1, Math.max(0, ev.strength ?? 0.6));
+        const info = { by: e.record.id, strength: s, hop: !!ev.hop, noRetaliate: !!ev.noRetaliate, from: { x: e.position.x, z: e.position.z } };
+        if (ev.hop) {
+          if (t.state === 'dazed') continue;
+          const hh = HOP_H[0] + HOP_H[1] * s;
+          t.hop?.(new THREE.Vector3(dx * hh, HOP_UP[0] + HOP_UP[1] * s, dz * hh));
+          sfx('impact_soft', { volume: 0.5 });
+        } else {
+          const hh = PUSH_H[0] + PUSH_H[1] * s;
+          t.knockback?.(new THREE.Vector3(dx * hh, PUSH_UP[0] + PUSH_UP[1] * s, dz * hh));
+          sfx('whoosh');
+          this.fx.dust?.(t.position.clone().add(new THREE.Vector3(0, 0.2, 0)));
+        }
+        try { t.brain?.onEvent?.('pushed', info); } catch (err) { console.error(err); }
+      }
+    }
   }
 
   getRegion(e) {
@@ -1495,7 +1543,7 @@ export class CageScene {
       if (d > 0.5 && !this._dirtWarned) {
         this._dirtWarned = true;
         const has = (state.inventory.tools?.brush || 0) > 0;
-        ui.toast(has ? 'The cage is getting dirty! Click the cage badge (top right) or use the brush from your bag.' : 'The cage is getting dirty! Buy a Cleaning Brush in the Shop.', 'info');
+        ui.toast(has ? 'The cage is getting dirty! Click the cage badge (top right) or use the brush from your bag.' : 'The cage is getting dirty! Get a Cleaning Brush at the Market.', 'info');
       } else if (d < 0.2) this._dirtWarned = false;
     }
     this.releaseOrphans(dt);
@@ -1516,6 +1564,7 @@ export class CageScene {
       for (const e of this.entities) if (e.record.owner !== 'player' && e.record.alive) sim.tickHamster?.(e.record, dt);
     }
     for (const e of this.entities) e.update(dt, envBase);
+    this.applyHamsterPushes();
     this.projectiles.update(dt);
     this.updateTreatSlides(dt);
     if (this._marker?.visible) {
@@ -1550,7 +1599,8 @@ export class CageScene {
   }
 
   render(renderer) {
-    renderer.render(this.scene, this.camera);
+    renderLook(renderer, this.scene, this.camera);
+    renderOutlines(renderer, this.scene, this.camera);
   }
 
   // ---------------------------------------------------------------- UI cards

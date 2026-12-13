@@ -1,5 +1,6 @@
 // Shop: builds the tab/item lists from the game data and handles purchases.
 import * as ui from '../ui/ui.js';
+import { showPreview, thumbnail } from '../gfx/preview3d.js';
 import { sfx } from '../audio/audio.js';
 import { state, saveGame, makeHamster } from '../game/state.js';
 import * as sim from '../game/sim.js';
@@ -65,16 +66,20 @@ function buildTabs() {
   ];
 }
 
-export function openShopFlow(cageScene) {
+/** place: 'petstore' (hamsters only) or 'market' (everything else).
+ *  scene: the store scene; bought hamsters are handed to scene.onHamsterBought(h). */
+export function openShopFlow(scene, place = 'market') {
+  const tabs = () => buildTabs().filter((t) => (place === 'petstore') === (t.id === 'hamsters'));
+  const title = place === 'petstore' ? 'Hamster Store' : 'Market';
   sfx('door');
-  ui.openShop({ tabs: buildTabs(), money: state.money }, (item) => {
-    const res = handleBuy(item, cageScene);
+  return ui.openShop({ tabs: tabs(), money: state.money, title, preview: showPreview, thumb: thumbnail }, (item) => {
+    const res = handleBuy(item, scene);
     if (res && typeof res.then === 'function') {
-      res.then(() => ui.updateShop({ tabs: buildTabs(), money: state.money }));
+      res.then(() => ui.updateShop({ tabs: tabs(), money: state.money }));
       return { ok: true, msg: '' };
     }
     if (res.ok) sfx('cash'); else sfx('ui_error');
-    ui.updateShop({ tabs: buildTabs(), money: state.money });
+    ui.updateShop({ tabs: tabs(), money: state.money });
     return res;
   });
 }
@@ -83,10 +88,8 @@ function handleBuy(item, scene) {
   if (item.kind === 'hamster') return buyHamster(item, scene);
   const r = sim.buy(item.kind, item.kind === 'cage' ? Number(item.id) : item.id);
   if (r.ok) {
-    if (item.kind === 'cage') scene?.upgradeCage();
-    if (item.kind === 'floor') scene?.setFloor(item.id);
-    if (item.kind === 'item') r.msg = r.msg || `${item.name} is in your storage. Use Build to place it!`;
-    scene?.refreshInventory?.();
+    if (item.kind === 'item') r.msg = r.msg || `${item.name} goes in your bag. Place it at home!`;
+    if (item.kind === 'cage') r.msg = r.msg || 'Your new cage will be set up when you get home!';
     saveGame();
   }
   return r;
@@ -111,7 +114,6 @@ async function buyHamster(item, scene) {
   saveGame();
   sfx('cash');
   sfx('squeak_happy');
-  ui.toast(`Welcome home, ${name}!`, 'good');
-  scene?.spawnHamster(h, { drop: true });
-  scene?.refreshCards(true);
+  ui.toast(`${name} hops into your carrier!`, 'good');
+  scene?.onHamsterBought?.(h);
 }

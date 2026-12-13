@@ -3,15 +3,17 @@ import { renderer, resizeRenderer, canvas } from './core/renderer.js';
 import { scenes } from './core/scenes.js';
 import { bus } from './core/events.js';
 import * as ui from './ui/ui.js';
-import { initAudio, sfx, setMuted, isMuted } from './audio/audio.js';
+import { initAudio, sfx, setMuted, isMuted, setVolume, getVolume, setGroupVolume, getGroupVolume } from './audio/audio.js';
 import * as game from './game/state.js';
 import { tickWorld, buryHamster, markLost } from './game/sim.js';
-import { BREEDS, FRIENDS, HAMSTER_NAMES } from './game/data.js';
+import { BREEDS, FRIENDS, PLACES, HAMSTER_NAMES } from './game/data.js';
+import { StoreScene } from './scenes/storeScene.js';
 import { TitleScene } from './scenes/titleScene.js';
 import { CageScene } from './scenes/cageScene.js';
 import { TravelScene } from './world/travelScene.js';
-import { preloadItemModels } from './gfx/items.js';
-import { preloadCageModels } from './gfx/cage.js';
+import { preloadAll } from './core/preload.js';
+import { installI18n, getLang, setLang, LANGS } from './core/i18n.js';
+import { getLookQuality, setLookQuality } from './gfx/look.js';
 import { initCursors, setCanvasCursor } from './ui/cursor.js';
 
 initCursors(canvas);
@@ -36,7 +38,8 @@ function unlockAudio() {
 window.addEventListener('pointerdown', unlockAudio);
 window.addEventListener('keydown', unlockAudio);
 
-await preloadItemModels(); await preloadCageModels();   // Blockbench models (missing ones fall back to the procedural look)
+installI18n();
+await preloadAll();   // loading screen: models, textures, sounds, shaders, store pictures
 showTitle();
 
 // ------------------------------------------------------------------ flow
@@ -48,6 +51,9 @@ function showTitle() {
     hasSave: game.hasSave(),
     onNew: () => startNewGame(),
     onContinue: () => continueGame(),
+    onSettings: () => openSettings(),
+    onLanguage: () => setLang(getLang() === 'de' ? 'en' : 'de'),
+    langLabel: () => LANGS.find((l) => l.id === getLang())?.label,
   });
 }
 
@@ -107,15 +113,19 @@ async function visitFriend() {
   const st = game.state;
   const day = st.clock.day;
   const friendId = await ui.openList({
-    title: 'Visit a friend',
-    items: Object.entries(FRIENDS).map(([id, f]) => {
+    title: 'Where to?',
+    items: [
+      ...Object.entries(PLACES).map(([id, p]) => ({ id, label: p.name, desc: p.desc, icon: p.icon })),
+      ...Object.entries(FRIENDS).map(([id, f]) => {
       const fs = st.friends[id];
       const banned = !!fs && (fs.banned === true || (typeof fs.banned === 'number' && fs.banned > day));
       return { id, label: f.name, desc: banned ? (fs.banned === true ? `${f.name} never wants to see you again.` : `${f.name} doesn't want to see you today.`) : f.desc, icon: 'friend', disabled: banned };
-    }),
+      }),
+    ],
     cancelLabel: 'Stay home',
   });
   if (!friendId) return;
+  if (PLACES[friendId]) return goShopping(friendId);
   const candidates = st.hamsters.filter((h) => h.alive && !h.lost);
   if (!candidates.length) {
     ui.toast('You have no hamster to bring along!', 'bad');
@@ -179,13 +189,87 @@ function driveHome(friendId, recs) {
   }));
 }
 
+// ------------------------------------------------------------------ Hamster Store / Market
+function goShopping(place) {
+  game.saveGame();
+  scenes.switchTo(new TravelScene({
+    records: [],
+    friendId: place,
+    direction: 'there',
+    onArrive: () => arriveAtStore(place),
+    onCancel: () => { game.saveGame(); goHome(); ui.toast('You turned around and drove back home.', 'info'); },
+  }));
+}
+
+function arriveAtStore(place) {
+  game.saveGame();
+  scenes.switchTo(new StoreScene({
+    place,
+    onLeave: (bought) => {
+      game.saveGame();
+      if (!bought.length) return goHome();
+      // new hamsters ride home in the carrier
+      scenes.switchTo(new TravelScene({
+        records: bought,
+        friendId: place,
+        direction: 'home',
+        onArrive: (res) => {
+          applyTripResult(res);
+          goHome();
+          for (const h of bought) if (h.alive && !h.lost) ui.toast(`Welcome home, ${h.name}!`, 'good');
+        },
+      }));
+    },
+  }));
+}
+
+/** Settings window: audio volumes (saved in localStorage by the audio module). */
+const PREVIEW_SOUND = { master: 'ui_confirm', effects: 'place', voices: 'squeak_happy', ui: 'ui_select', ambient: 'rustle' };
+function openSettings() {
+  return ui.openSettings({
+    sections: [{
+      title: 'Audio', icon: 'sound',
+      rows: [
+        { type: 'toggle', id: 'sound', label: 'Sound', icon: 'sound', value: !isMuted(), desc: 'Turn every sound on or off' },
+        { type: 'slider', id: 'master', label: 'Master volume', icon: 'sound', value: getVolume() },
+        { type: 'slider', id: 'effects', label: 'Effects', icon: 'hand', value: getGroupVolume('effects'), desc: 'Eating, bumps, placing things' },
+        { type: 'slider', id: 'voices', label: 'Hamster voices', icon: 'heart', value: getGroupVolume('voices'), desc: 'Squeaks and purring' },
+        { type: 'slider', id: 'ui', label: 'Menus & buttons', icon: 'bag', value: getGroupVolume('ui'), desc: 'Clicks, windows, the bag' },
+        { type: 'slider', id: 'ambient', label: 'Ambience', icon: 'car', value: getGroupVolume('ambient'), desc: 'Wheel, car and wind' },
+      ],
+    }, {
+      title: 'Language', icon: 'globe',
+      rows: [
+        { type: 'choice', id: 'lang', label: 'Language', icon: 'globe', value: getLang(), desc: 'Choose the language of the game', options: LANGS.map((l) => ({ id: l.id, label: l.label })) },
+      ],
+    }, {
+      title: 'Graphics', icon: 'star',
+      rows: [
+        { type: 'toggle', id: 'gfx_shadows', label: 'Shadows', icon: 'home', value: getLookQuality().shadows, desc: 'Soft sun shadows from the window' },
+        { type: 'toggle', id: 'gfx_bars', label: 'Cage bar shadows', icon: 'cage', value: getLookQuality().barShadows, desc: 'Striped shadows from the cage bars' },
+        { type: 'toggle', id: 'gfx_ao', label: 'Soft corners', icon: 'info', value: getLookQuality().ao, desc: 'Gentle darkening where things meet (turn off on slow computers)' },
+      ],
+    }],
+    onChange: (id, v) => {
+      if (id === 'lang') return setLang(v);
+      if (id === 'gfx_shadows') return setLookQuality({ shadows: v });
+      if (id === 'gfx_ao') return setLookQuality({ ao: v });
+      if (id === 'gfx_bars') return setLookQuality({ barShadows: v });
+      if (id === 'sound') setMuted(!v);
+      else if (id === 'master') setVolume(v);
+      else setGroupVolume(id, v);
+    },
+    onPreview: (id) => sfx(PREVIEW_SOUND[id] || 'ui_click'),
+  });
+}
+
 async function openMenu() {
   const st = game.state;
   const choice = await ui.openList({
     title: 'Menu',
     items: [
       { id: 'save', label: 'Save game', icon: 'star' },
-      { id: 'sound', label: isMuted() ? 'Sound: OFF' : 'Sound: ON', icon: 'info' },
+      { id: 'settings', label: 'Settings', icon: 'gear' },
       { id: 'graves', label: `Memorial (${st.graveyard.length})`, icon: 'skull' },
       { id: 'stats', label: 'Statistics', icon: 'info' },
       { id: 'title', label: 'Back to title', icon: 'home' },
@@ -193,7 +277,7 @@ async function openMenu() {
     cancelLabel: 'Close',
   });
   if (choice === 'save') { game.saveGame(); ui.toast('Saved!', 'good'); }
-  if (choice === 'sound') { setMuted(!isMuted()); ui.toast(isMuted() ? 'Sound off' : 'Sound on', 'info'); }
+  if (choice === 'settings') await openSettings();
   if (choice === 'graves') {
     const text = st.graveyard.length
       ? st.graveyard.map((g) => `✝ ${g.name} (${BREEDS[g.breed]?.name || g.breed}) — day ${g.day}, ${g.cause}`).join('\n')

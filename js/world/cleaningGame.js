@@ -249,7 +249,7 @@ function makeBrush() {
 
 /** Can the brush be used right now? -> null if yes, else the reason. */
 export function cleaningBlocked(cageState) {
-  if ((state.inventory.tools?.brush || 0) <= 0) return 'You need a Cleaning Brush. Buy one in the Shop!';
+  if ((state.inventory.tools?.brush || 0) <= 0) return 'You need a Cleaning Brush. Get one at the Market!';
   if (cageState.dirt < DIRTY_MIN) return 'The cage is still clean. Come back when it gets dirty!';
   return null;
 }

@@ -14,6 +14,14 @@
 <body>
   <canvas id="game"></canvas>
   <div id="ui-root"></div>
+  <div id="boot-loader" role="progressbar" aria-label="Loading">
+    <div class="bl-card">
+      <div class="bl-hamster" aria-hidden="true"><span class="bl-ear l"></span><span class="bl-ear r"></span><span class="bl-eye l"></span><span class="bl-eye r"></span><span class="bl-nose"></span></div>
+      <div class="bl-title">Pet's <b>Hamsterfeinde</b></div>
+      <div class="bl-bar"><div class="bl-fill"></div><span class="bl-pct">0%</span></div>
+      <div class="bl-step">Loading…</div>
+    </div>
+  </div>
   <noscript>This game needs JavaScript and WebGL.</noscript>
   <script type="module" src="js/main.js"></script>
 </body>

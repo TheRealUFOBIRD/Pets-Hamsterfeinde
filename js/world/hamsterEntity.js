@@ -4,11 +4,13 @@
 // The caller steps the PhysicsWorld once per frame BEFORE updating entities.
 import * as THREE from 'three';
 import { createBody, impactSound } from './physics.js';
+import { getGrid } from './nav.js';
 import * as sim from '../game/sim.js';
 import * as economy from '../game/economy.js';
 import * as ui from '../ui/ui.js';
 import * as audio from '../audio/audio.js';
 import { toScreen } from '../core/renderer.js';
+import { playItem, itemToWorld } from './itemPlay.js';
 
 export const HURT_SPEED = 9;       // normal impact speed (units/s) that counts as a meaningful hit
 export const GENTLE_SPEED = 3.5;   // release speed below which a release is a gentle "put down"
@@ -17,6 +19,7 @@ const UP = new THREE.Vector3(0, 1, 0);
 const HOUSE_TYPES = new Set(['house', 'castle', 'igloo', 'stump_house', 'log_house', 'tube', 'arch_tunnel']);
 const USE_ANIM = { run: 'wheel', eat: 'eat', drink: 'drink', sleep: 'sleep', hide: 'sleep', play: 'play', chew: 'eat' };
 const FLOOR_TAGS = new Set(['cageFloor', 'floor', 'table', 'carrier', 'seat']);
+const footprints = new WeakMap();   // world.boxes array -> item footprints (see _insideItem)
 
 // ---- safe cross-module calls (other modules may still be incomplete) -------------------------
 function safe(mod, name, ...args) {
@@ -138,7 +141,12 @@ export class HamsterEntity {
   headPos(out = new THREE.Vector3()) {
     return out.copy(this.position).addScaledVector(UP, this.height * 0.95);
   }
-  isGrabbable() { return this.grabbable && this.state !== 'hidden' && !this.outside; }
+  isGrabbable() { return this.grabbable && this.state !== 'hidden' && !this.outside && !this.busyWithItem(); }
+  /** Playing with / inside a cage item: hands off, so the item routine isn't torn apart. */
+  busyWithItem() {
+    const u = this.currentUse;
+    return !!u && (this.state === 'using' || this.state === 'hidden') && u.kind !== 'eat' && u.kind !== 'drink';
+  }
 
   _anim(name, opts, force = false) {
     if (!name || (!force && this.curAnim === name)) return;
@@ -308,8 +316,8 @@ export class HamsterEntity {
 
     // ---- movement
     const tgt = intent.target;
-    if (tgt && (intent.speed ?? 1) > 0 && Number.isFinite(tgt.x)) this._steer(dt, tgt.x, tgt.z, intent.speed ?? 1.2, null);
-    else this._steer(dt, p.x, p.z, 0, null);
+    if (tgt && (intent.speed ?? 1) > 0 && Number.isFinite(tgt.x)) this._navigate(dt, tgt, intent.speed ?? 1.2, intent, region, others, uses);
+    else { if (this._nav) this._nav.path = null; this._steer(dt, p.x, p.z, 0, null); }
     if (intent.face === 'camera' && this.camera && this.curSpeed < 0.3) {
       const want = Math.atan2(this.camera.position.x - p.x, this.camera.position.z - p.z);
       this.heading += angDiff(this.heading, want) * Math.min(1, dt * 8);
@@ -326,22 +334,204 @@ export class HamsterEntity {
     this._expr(intent.expression || 'normal');
   }
 
-  _steer(dt, tx, tz, speed, skipNear) {
+  /**
+   * Path-following on the ground (see js/world/nav.js): plans around items with a cached grid,
+   * side-steps other hamsters (except intent.partnerId / intent.ignoreId), detects stalls,
+   * re-plans, reports 'stuck' to the brain and briefly walks to a nearby free spot.
+   */
+  _navigate(dt, tgt, speed, intent, region, others, uses) {
     const p = this.position;
+    const nav = this._nav || (this._nav = {
+      path: null, i: 0, grid: null, pgx: NaN, pgz: NaN, planT: 0, tx: NaN, tz: NaN,
+      bestD: Infinity, stallT: 0, stage: 0, escape: null, escT: 0, lastT: -1,
+    });
+    // resumed after a pause (petting, zap, using...) -> fresh progress measurement
+    if (this.time - nav.lastT > 0.25) { nav.stallT = 0; nav.bestD = Infinity; nav.path = null; }
+    nav.lastT = this.time;
+    nav.planT -= dt;
+    const ign = intent.partnerId ?? intent.ignoreId ?? null;
+
+    // new target -> reset progress tracking (small drifts of a moving target don't count)
+    if (!(Math.hypot(tgt.x - nav.tx, tgt.z - nav.tz) < 0.5)) {
+      nav.tx = tgt.x; nav.tz = tgt.z;
+      nav.stage = 0; nav.stallT = 0; nav.bestD = Infinity; nav.escape = null; nav.path = null;
+    }
+
+    // is the target a use point (bowl, bottle, wheel, house...)? -> allow the final approach into it
+    let use = intent.use && Number.isFinite(intent.use.x) ? intent.use : null;
+    if (!use) for (const u of uses || []) if (Math.abs(u.x - tgt.x) < 0.06 && Math.abs(u.z - tgt.z) < 0.06) { use = u; break; }
+    const nearGoal = use ? 1.3 : 0;
+
+    const grid = !intent.direct && FLOOR_TAGS.has(region?.tag) ? getGrid(this.world, region, this.height, this.radius * 0.8 + 0.06) : null;
+    if (grid !== nav.grid) { nav.grid = grid; nav.path = null; }
+
+    let gx = tgt.x, gz = tgt.z;
+    if (nav.escape) {
+      nav.escT -= dt;
+      if (nav.escT <= 0 || Math.hypot(nav.escape.x - p.x, nav.escape.z - p.z) < 0.3) { nav.escape = null; nav.path = null; nav.stallT = 0; nav.bestD = Infinity; }
+      else { gx = nav.escape.x; gz = nav.escape.z; }
+    }
+    const escaping = !!nav.escape;
+    if (grid && !escaping && !use && !grid.free(gx, gz)) {
+      // plain target inside an item / margin: go to the closest free spot instead of pushing into it
+      const f = grid.nearestFree(gx, gz, 2.5);
+      if (f) { gx = f.x; gz = f.z; }
+    }
+
+    // ---- plan / follow
+    let wx = gx, wz = gz, last = true;
+    if (grid) {
+      const tol = escaping ? 0 : nearGoal;
+      if (!nav.path || (nav.planT <= 0 && Math.hypot(gx - nav.pgx, gz - nav.pgz) > 0.35)) {
+        nav.pgx = gx; nav.pgz = gz; nav.planT = 0.3; nav.i = 0;
+        nav.path = grid.reach(p.x, p.z, gx, gz, 0.5, tol) ? [{ x: gx, z: gz }]
+          : (grid.findPath(p.x, p.z, gx, gz, { nearGoal: tol }) || [{ x: gx, z: gz }]);
+      }
+      const path = nav.path;
+      while (nav.i < path.length - 1 && Math.hypot(path[nav.i].x - p.x, path[nav.i].z - p.z) < 0.3) nav.i++;
+      // cut corners when the next-but-one waypoint is already in view (one test per frame)
+      if (nav.i < path.length - 1) {
+        const n = path[nav.i + 1];
+        if (grid.reach(p.x, p.z, n.x, n.z, 0.5, nav.i + 1 === path.length - 1 ? tol : 0)) nav.i++;
+      }
+      const w = path[nav.i];
+      wx = w.x; wz = w.z; last = nav.i === path.length - 1;
+    }
+
+    // ---- final approach into a use point ignores that item's boxes (like _doUse does)
+    const dGoal = Math.hypot(tgt.x - p.x, tgt.z - p.z);
+    // standing inside an item (e.g. the house, left without finishing "use"): its doorway can be
+    // narrower than the body, so let the hamster pass that item's walls on the way out
+    const inside = grid ? this._insideItem(p) : null;
+    const skip = use && !escaping && dGoal < 1.7 ? { x: use.x, z: use.z, r: 1.2 }
+      : inside ? { x: p.x, z: p.z, r: this.radius * 0.8 + 0.12 } : null;
+
+    // ---- side-step other hamsters
+    let avoid = 0, speedK = 1;
+    const hx = wx - p.x, hz = wz - p.z, hl = Math.hypot(hx, hz);
+    if (hl > 0.35) {
+      const fx = hx / hl, fz = hz / hl;
+      const look = 0.9 + this.curSpeed * 0.45;
+      for (const o of others || []) {
+        const e = o.entity;
+        if (!e || e === this || (ign != null && o.id === ign) || e.state === 'hidden') continue;
+        const rx = e.position.x - p.x, rz = e.position.z - p.z;
+        const d = Math.hypot(rx, rz);
+        if (d < 1e-4 || d > look + e.radius) continue;
+        const ahead = rx * fx + rz * fz;
+        if (ahead <= 0 || ahead > hl + e.radius) continue;
+        const lat = rx * fz - rz * fx;              // > 0: the other is on the "+angle" side
+        const clear = this.radius + e.radius + 0.12;
+        if (Math.abs(lat) >= clear) continue;
+        const urgency = 1 - d / (look + e.radius);
+        const side = Math.abs(lat) < 0.05 ? 1 : -Math.sign(lat);   // head-on: both keep right
+        const a = side * (0.45 + 0.75 * urgency) * (1 - 0.5 * Math.abs(lat) / clear);
+        if (Math.abs(a) > Math.abs(avoid)) avoid = a;
+        if (d < clear + 0.2 && (e.curSpeed ?? 0) < 0.3) speedK = Math.min(speedK, 0.55);
+      }
+      if (avoid && grid) {
+        // never side-step into an item: try the other side, else just slow down
+        const base = Math.atan2(hx, hz);
+        const okDir = (a) => grid.reach(p.x, p.z, p.x + Math.sin(base + a) * 0.6, p.z + Math.cos(base + a) * 0.6, 0.5, 0);
+        if (!okDir(avoid)) { if (okDir(-avoid)) avoid = -avoid; else { avoid = 0; speedK = Math.min(speedK, 0.5); } }
+      }
+    }
+
+    // ---- remaining distance (for arrival slow-down only on the last leg)
+    const arriveDist = last ? hl : Infinity;
+    this._steer(dt, wx, wz, speed, skip, { avoid, speedK, arriveDist });
+
+    // ---- stall detection -> re-plan -> report + escape to a nearby free spot
+    const dProg = escaping ? Infinity : Math.hypot(gx - p.x, gz - p.z);
+    if (!escaping && dProg > 0.45) {
+      if (dProg < nav.bestD - 0.15) { nav.bestD = dProg; nav.stallT = 0; }
+      else nav.stallT += dt;
+      if (nav.stallT > 1.5) {
+        nav.stallT = 0; nav.bestD = dProg;
+        if (nav.stage === 0) { nav.stage = 1; nav.path = null; nav.planT = 0; }
+        else {
+          nav.stage = 0;
+          this._brainEvent('stuck', { x: p.x, z: p.z, target: { x: tgt.x, z: tgt.z }, dist: dGoal });
+          if (ign == null) {
+            const esc = this._escapeSpot(grid, region);
+            if (esc) { nav.escape = esc; nav.escT = 1.4; nav.path = null; }
+          }
+        }
+      }
+    } else if (!escaping) { nav.stallT = 0; nav.stage = 0; }
+  }
+
+  /** Footprint (bounding box of all boxes of one item) the hamster stands inside, or null. */
+  _insideItem(p) {
+    const boxes = this.world?.boxes;
+    if (!boxes) return null;
+    let fp = footprints.get(boxes);
+    if (!fp) {
+      const m = new Map();
+      for (const b of boxes) {
+        if (b.tag !== 'item' || !b.src) continue;
+        const f = m.get(b.src) || { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
+        f.minX = Math.min(f.minX, b.minX); f.maxX = Math.max(f.maxX, b.maxX);
+        f.minZ = Math.min(f.minZ, b.minZ); f.maxZ = Math.max(f.maxZ, b.maxZ);
+        m.set(b.src, f);
+      }
+      fp = [...m.values()];
+      footprints.set(boxes, fp);
+    }
+    for (const f of fp) if (p.x > f.minX + 0.02 && p.x < f.maxX - 0.02 && p.z > f.minZ + 0.02 && p.z < f.maxZ - 0.02) return f;
+    return null;
+  }
+
+  /** A nearby free, directly reachable spot to back off to when stuck. */
+  _escapeSpot(grid, region) {
+    const p = this.position;
+    const base = this.heading + Math.PI;
+    for (let k = 0; k < 8; k++) {
+      const a = base + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 0.7 + rnd(-0.2, 0.2);
+      const r = rnd(0.9, 1.8);
+      let x = p.x + Math.sin(a) * r, z = p.z + Math.cos(a) * r;
+      if (region) { x = clamp(x, region.minX, region.maxX); z = clamp(z, region.minZ, region.maxZ); }
+      if (!grid) return { x, z };
+      const f = grid.nearestFree(x, z, 0.6);
+      if (f && Math.hypot(f.x - p.x, f.z - p.z) > 0.5 && grid.reach(p.x, p.z, f.x, f.z, 0.5, 0)) return f;
+    }
+    return null;
+  }
+
+  /**
+   * Low-level smooth steering toward (tx,tz): angular velocity with its own acceleration (curved
+   * paths, no snapping), limited accel/decel, slow-down on arrival. The hamster always moves along
+   * its heading so the walk animation and facing stay consistent.
+   * opts: { avoid: radians added to the wanted heading, speedK: speed factor, arriveDist }
+   */
+  _steer(dt, tx, tz, speed, skipNear, opts = null) {
+    const p = this.position;
+    this._preX = p.x; this._preZ = p.z; this._stepDt = dt;
     const dx = tx - p.x, dz = tz - p.z;
     const dist = Math.hypot(dx, dz);
-    let desired = 0;
-    if (speed > 0 && dist > 0.1) {
-      const want = Math.atan2(dx, dz);
-      const d = angDiff(this.heading, want);
-      const turnRate = 5 + speed * 1.5;
-      this.heading += clamp(d, -turnRate * dt, turnRate * dt);
-      const align = Math.max(0, Math.cos(d));
-      desired = speed * align * align * clamp(dist / 0.45, 0.25, 1) * (this.model?.moveFactor ?? 1);
+    let desired = 0, wantTurn = 0;
+    if (speed > 0 && dist > 0.08) {
+      const want = Math.atan2(dx, dz) + (opts?.avoid || 0);
+      wantTurn = angDiff(this.heading, want);
+      const align = clamp((Math.cos(wantTurn) + 0.2) / 1.2, 0, 1);
+      const arrive = Math.min(opts?.arriveDist ?? dist, dist + 10);
+      const slowR = 0.3 + speed * 0.28;
+      desired = speed * align * align * clamp(arrive / slowR, 0.22, 1) * (opts?.speedK ?? 1) * (this.model?.moveFactor ?? 1);
     }
-    this.curSpeed += (desired - this.curSpeed) * Math.min(1, dt * 7);
+    // turning
+    const maxTurn = 4.5 + speed * 1.2 + (this.curSpeed < 0.3 ? 2.5 : 0);
+    const wantW = clamp(wantTurn * 8, -maxTurn, maxTurn);
+    this.turnW = (this.turnW || 0) + (wantW - (this.turnW || 0)) * Math.min(1, dt * 14);
+    let dh = this.turnW * dt;
+    if (dh * wantTurn > 0 && Math.abs(dh) > Math.abs(wantTurn)) dh = wantTurn;
+    else if (wantTurn === 0) dh = 0;
+    this.heading += dh;
+    if (this.heading > Math.PI * 4 || this.heading < -Math.PI * 4) this.heading = Math.atan2(Math.sin(this.heading), Math.cos(this.heading));
+    // speed with limited acceleration / braking
+    const acc = desired > this.curSpeed ? 5.5 : 9;
+    this.curSpeed += clamp(desired - this.curSpeed, -acc * dt, acc * dt);
     if (this.curSpeed < 0.01) this.curSpeed = 0;
-    const step = Math.min(this.curSpeed * dt, dist > 0.1 ? dist : this.curSpeed * dt);
+    const step = Math.min(this.curSpeed * dt, dist > 0.08 ? dist : this.curSpeed * dt);
     const sx = Math.sin(this.heading), sz = Math.cos(this.heading);
     p.x += sx * step; p.z += sz * step;
     this.velocity.set(sx * this.curSpeed, 0, sz * this.curSpeed);
@@ -350,7 +540,9 @@ export class HamsterEntity {
 
   _constrain(region, others, skipNear) {
     const p = this.position;
-    // separation from other ground hamsters
+    const dt = this._stepDt || 1 / 60;
+    // separation from other ground hamsters: deep overlaps are resolved at once, the outer rim
+    // softly over a few frames (no jitter when two hamsters brush past each other)
     for (const o of others || []) {
       const e = o.entity;
       if (!e) continue;
@@ -358,7 +550,8 @@ export class HamsterEntity {
       const min = (this.radius + e.radius) * 0.9;
       const d2 = dx * dx + dz * dz;
       if (d2 < min * min && d2 > 1e-8) {
-        const d = Math.sqrt(d2), push = (min - d) * 0.5;
+        const d = Math.sqrt(d2), pen = min - d;
+        const push = d < min * 0.7 ? pen * 0.5 : pen * 0.5 * Math.min(1, dt * 12);
         p.x += (dx / d) * push; p.z += (dz / d) * push;
       } else if (d2 <= 1e-8) { p.x += rnd(-0.01, 0.01); p.z += rnd(-0.01, 0.01); }
     }
@@ -368,6 +561,17 @@ export class HamsterEntity {
       p.x = clamp(p.x, region.minX, region.maxX);
       p.z = clamp(p.z, region.minZ, region.maxZ);
     }
+    // blocked (walking into something): don't keep "walking on the spot" -> speed follows the
+    // real displacement, so the anim drops to idle instead of jittering against the obstacle
+    if (Number.isFinite(this._preX) && this.curSpeed > 0.3) {
+      const mx = p.x - this._preX, mz = p.z - this._preZ;
+      const real = Math.hypot(mx, mz) / dt;
+      if (real < this.curSpeed * 0.5) {
+        this.curSpeed = Math.max(real, this.curSpeed - dt * 8);
+        if (real > 1e-3) this.velocity.set(mx / dt, 0, mz / dt); else this.velocity.set(0, 0, 0);
+      }
+    }
+    this._preX = NaN;
   }
 
   _doUse(dt, intent, region) {
@@ -385,8 +589,8 @@ export class HamsterEntity {
       if (Number.isFinite(u.facing)) this.heading = u.facing;
       const hidden = u.kind === 'hide' || (u.kind === 'sleep' && HOUSE_TYPES.has(u.item?.type));
       this.state = hidden ? 'hidden' : 'using';
+      this._play = { t: 0, radius: this.radius };
       this.curSpeed = 0; this.velocity.set(0, 0, 0);
-      if (hidden) { this.object3D.visible = false; this.peekT = rnd(3, 7); }
       this._stayUsing(dt, intent);
       return true;
     }
@@ -404,16 +608,34 @@ export class HamsterEntity {
   _stayUsing(dt, intent) {
     const u = this.currentUse;
     this.velocity.set(0, 0, 0);
-    if (u.kind === 'run') safe(u.item, 'setState', 'spin', 7 + (this.record?.energy ?? 60) / 25);
-    if (this.state === 'hidden') {
-      this.peekT -= dt;
-      if (this.peekT <= 0) {
-        this.object3D.visible = !this.object3D.visible;
-        this.peekT = this.object3D.visible ? rnd(0.6, 1.2) : rnd(4, 9);
+    if (u.kind === 'run') safe(u.item, 'setState', 'spin', 2.4 + (this.record?.energy ?? 60) / 100);
+    // the item's own routine (seesaw, ball, tube, climbing...) moves the hamster around
+    const act = u.item ? playItem(u, this._play || (this._play = { t: 0, radius: this.radius }), dt) : null;
+    if (act) {
+      if (act.local) itemToWorld(u.item, act.local, this.position);
+      if (Number.isFinite(act.yaw)) this.heading = act.yaw + (u.item.cageRot || 0);
+      if (act.fx) this._fx(act.fx, this.position.clone().add(new THREE.Vector3(0, 0.3, 0)));
+      // body pitch (running up the inside of the wheel)
+      if (Number.isFinite(act.pitch)) this.pivot.quaternion.setFromAxisAngle(_vX, -act.pitch);
+      if (this.model) this.model.animRate = act.rate ?? 1;
+      if (act.fling) {
+        // lost control: flung out of the item
+        const at = this.position.clone();
+        const q = u.item.object3D.getWorldQuaternion(new THREE.Quaternion());
+        const v = new THREE.Vector3(...act.fling).applyQuaternion(q);
+        this._leaveUse();
+        this.position.copy(at);
+        this.pivot.quaternion.setFromAxisAngle(_vX, -act.pitch);
+        this._launch(v, { placing: false });
+        this.softFlight = true;   // a wheel wipe-out: dizzy, but no damage
+        this._anim('tumble', null, true); this._expr('hurt');
+        playSfx('squeak_scared', { rate: rnd(1.1, 1.4) }, 0.1);
+        playSfx('whoosh', { volume: 0.5, rate: 1.3 }, 0.2);
+        return;
       }
     }
-    this._anim(intent.anim || USE_ANIM[u.kind] || 'idle');
-    this._expr(intent.expression || (u.kind === 'sleep' ? 'sleep' : 'normal'));
+    this._anim(act?.anim || intent.anim || USE_ANIM[u.kind] || 'idle');
+    this._expr(act?.expr || intent.expression || (u.kind === 'sleep' ? 'sleep' : 'normal'));
   }
 
   _leaveUse() {
@@ -422,6 +644,8 @@ export class HamsterEntity {
     if (u.kind === 'run') safe(u.item, 'setState', 'spin', 0);
     this.currentUse = null;
     this.object3D.visible = true;
+    this.pivot.quaternion.identity();
+    if (this.model) this.model.animRate = 1;
     if (this.state === 'using' || this.state === 'hidden') this.state = 'ground';
     // step a little out of the use spot onto the support below
     const s = this.world?.supportBelow(this.position.x, this.position.y + 0.3, this.position.z);
@@ -705,6 +929,7 @@ export class HamsterEntity {
     this.placing = false;
     this.curAnim = null;
     this._applyThrowDamage();
+    if (this.softFlight) { this.softFlight = false; this.maxImpact = Math.min(this.maxImpact, HURT_SPEED + 0.5); }
     if (!this.wasDead) this._brainEvent('landed', this.maxImpact);   // brain applies fall damage for non-throw flights
     if (this.pendingDeath || this.record?.alive === false || this.wasDead) { this.die(); return; }
     if (this.maxImpact >= HURT_SPEED && !wasPlacing) {
@@ -770,4 +995,5 @@ function sameUse(a, b) {
 
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
 const _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion();
+const _vX = new THREE.Vector3(1, 0, 0);
 const _e1 = new THREE.Euler();

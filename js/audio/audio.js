@@ -18,9 +18,13 @@ const STORE_KEY = 'hamsterfeinde_audio';
 const DEFS = {
   // UI
   ui_click:      { file: 'ui_click', vol: 0.9, poly: 3, gap: 0.03 },
-  ui_hover:      { file: 'ui_hover', vol: 0.45, poly: 2, gap: 0.05 },
-  ui_open:       { file: 'ui_open', vol: 0.4, poly: 2 },
-  ui_close:      { file: 'ui_close', vol: 0.45, poly: 2 },
+  ui_hover:      { file: 'ui_tick', vol: 0.15, poly: 4, gap: 0.025 },  // soft synthesized tick (was a louder sample)
+  ui_open:       { file: 'bag_open', vol: 0.32, poly: 2, gap: 0.06 },  // same soft bloop as the bag, for every window
+  ui_close:      { file: 'bag_close', vol: 0.28, poly: 2, gap: 0.06 },
+  // soft, low sounds for the bag and the right-click menu (synthesized, see assets/sounds)
+  bag_open:      { file: 'bag_open', vol: 0.32, poly: 2, gap: 0.06 },
+  bag_close:     { file: 'bag_close', vol: 0.28, poly: 2, gap: 0.06 },
+  ui_select:     { file: 'ui_select', vol: 0.35, poly: 2, gap: 0.05 },
   ui_error:      { file: 'ui_error', vol: 0.45, poly: 2, gap: 0.08 },
   ui_confirm:    { file: 'ui_confirm', vol: 0.4, poly: 2 },
   // money / progress
@@ -85,17 +89,27 @@ const lastPlay = new Map(); // name -> ctx time
 const warned = new Set();
 const pendingLoops = new Set();
 
-const settings = { muted: false, volume: 0.8 };
+const settings = { muted: false, volume: 0.8, groups: { effects: 1, voices: 1, ui: 1, ambient: 1 } };
+const activeLoops = new Set();
 try {
   const s = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
   if (s && typeof s === 'object') {
     if (typeof s.muted === 'boolean') settings.muted = s.muted;
     if (Number.isFinite(s.volume)) settings.volume = clamp01(s.volume);
+    if (s.groups && typeof s.groups === 'object') for (const g in settings.groups) if (Number.isFinite(s.groups[g])) settings.groups[g] = clamp01(s.groups[g]);
   }
 } catch { /* storage unavailable */ }
 
 function clamp01(v) { return Math.max(0, Math.min(1, +v || 0)); }
 function save() { try { localStorage.setItem(STORE_KEY, JSON.stringify(settings)); } catch { /* ignore */ } }
+/** Which volume slider a sound belongs to. */
+function groupOf(name, d) {
+  if (/^(ui_|bag_)/.test(name)) return 'ui';
+  if (d?.loop) return 'ambient';
+  if (/^(squeak_|purr|death|friend_)/.test(name)) return 'voices';
+  return 'effects';
+}
+function groupLevel(name, d) { return settings.groups[groupOf(name, d)] ?? 1; }
 function masterLevel() { return settings.muted ? 0 : settings.volume; }
 function centsToRate(c) { return Math.pow(2, c / 1200); }
 
@@ -132,10 +146,19 @@ export function initAudio() {
   return loadPromise;
 }
 
+let decodeCtx = null;   // offline context: decodes before the first click (no audio output needed)
+function decoder() {
+  if (ctx) return ctx;
+  if (!decodeCtx) {
+    const O = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    decodeCtx = new O(1, 1, 44100);
+  }
+  return decodeCtx;
+}
 function decode(arrayBuf) {
   // callback form for old Safari, promise form elsewhere
   return new Promise((res, rej) => {
-    const p = ctx.decodeAudioData(arrayBuf, res, rej);
+    const p = decoder().decodeAudioData(arrayBuf, res, rej);
     if (p && p.then) p.then(res, rej);
   });
 }
@@ -165,6 +188,14 @@ async function loadFile(file) {
   }
 }
 
+/** Fetch + decode every sound up front (loading screen). onEach() after each file. */
+export function preloadAudio(onEach) {
+  if (!loadPromise) loadPromise = Promise.all(FILES.map((f) => loadFile(f).finally(() => onEach?.()))).then(() => undefined);
+  else if (onEach) loadPromise.then(() => FILES.forEach(() => onEach()));
+  return loadPromise;
+}
+export const SOUND_FILE_COUNT = FILES.length;
+
 // ------------------------------------------------------------------ one-shots
 export function sfx(name, { volume = 1, rate = 1, detune = 0 } = {}) {
   const d = def(name);
@@ -184,7 +215,7 @@ export function sfx(name, { volume = 1, rate = 1, detune = 0 } = {}) {
   const vary = d.vary ? (Math.random() * 2 - 1) * d.vary : 0;
   src.playbackRate.value = Math.max(0.05, (d.rate || 1) * rate * centsToRate(detune + vary));
   const gain = ctx.createGain();
-  gain.gain.value = Math.max(0, (d.vol ?? 1) * volume);
+  gain.gain.value = Math.max(0, (d.vol ?? 1) * volume * groupLevel(name, d));
   src.connect(gain).connect(master);
   const v = { src, gain };
   list.push(v);
@@ -236,7 +267,7 @@ export function loop(name, { volume = 1, rate = 1 } = {}) {
   return handle;
 }
 
-function loopGain(h) { return (h.d.vol ?? 1) * h.volume; }
+function loopGain(h) { return (h.d.vol ?? 1) * h.volume * groupLevel(h.name, h.d); }
 
 function startPendingLoops() {
   if (!ctx) return;
@@ -258,6 +289,8 @@ function startPendingLoops() {
     // random start offset so two loops of the same sound don't phase
     src.start(t, Math.random() * buf.duration * 0.5);
     h.src = src; h.gain = gain;
+    activeLoops.add(h);
+    src.addEventListener('ended', () => activeLoops.delete(h));
   }
 }
 
@@ -279,6 +312,18 @@ export function setMuted(b) {
 export function isMuted() { return settings.muted; }
 export function setVolume(v) { settings.volume = clamp01(v); save(); applyMaster(); }
 export function getVolume() { return settings.volume; }
+/** Volume per group: 'effects' | 'voices' | 'ui' | 'ambient' (0..1). */
+export function setGroupVolume(group, v) {
+  if (!(group in settings.groups)) return;
+  settings.groups[group] = clamp01(v);
+  save();
+  if (!ctx) return;
+  for (const h of activeLoops) {
+    if (h.stopped || !h.gain) { if (h.stopped) activeLoops.delete(h); continue; }
+    h.gain.gain.setTargetAtTime(loopGain(h), ctx.currentTime, 0.04);
+  }
+}
+export function getGroupVolume(group) { return settings.groups[group] ?? 1; }
 
 // ------------------------------------------------------------------ debug helpers (dev/audio-test.html)
 export function audioStatus() {

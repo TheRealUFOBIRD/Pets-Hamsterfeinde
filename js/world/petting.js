@@ -3,6 +3,7 @@
 //   = bad (annoyed, may bite, zaps after repeated annoyance), hold still on it >1.2 s = squeeze,
 //   flick = throw it out of your hands (ends the scene).
 import * as THREE from 'three';
+import { renderLook } from '../gfx/look.js';
 import * as hamsterGfx from '../gfx/hamster.js';
 import * as handsGfx from '../gfx/hands.js';
 import * as fxGfx from '../gfx/fx.js';
@@ -121,7 +122,7 @@ export class PettingScene {
   }
 
   render(renderer) {
-    if (this.scene) renderer.render(this.scene, this.camera);
+    if (this.scene) renderLook(renderer, this.scene, this.camera);
   }
 
   // ------------------------------------------------------------ build

@@ -210,12 +210,13 @@ const BUILD = {
     m(box(0.16, 0.2, 0.2), M.paleYellow(), -W / 2 - 0.18, CYH, 0, g);
     it.spinner = spinner;
     it.state = { spin: 0 };
-    let ang = 0, acc = 0;
+    // turned every frame (a 15 fps step made the rungs alias: the wheel looked like it ran backwards)
+    let ang = 0, shown = 0;
     it.setState = (k, v) => { if (k === 'spin') it.state.spin = +v || 0; };
     it.update = (dt) => {
-      ang += it.state.spin * dt;
-      acc += dt;
-      if (acc >= 1 / 15) { acc %= 1 / 15; spinner.rotation.x = ang; }
+      shown += (it.state.spin - shown) * Math.min(1, dt * 4);   // spins up / coasts down smoothly
+      ang += shown * dt;
+      spinner.rotation.x = ang;
     };
     it.footprint = { w: 1.4, d: 2.3 };
     it.uses = [{ kind: 'run', x: 0, y: CYH - R + 0.04, z: 0, facing: 0 }];
@@ -351,9 +352,34 @@ const BUILD = {
     for (const sd of [-1, 1]) for (const zd of [-1, 1]) {
       const s = m(cyl(0.015, 0.015, 0.45, 3), str, sd * 0.9, 1.33, zd * 0.32, g);
       s.rotation.z = sd * 0.25;
+      s.userData.hammockString = true;
     }
     it.footprint = { w: 2.1, d: 0.9 };
     it.uses = [{ kind: 'sleep', x: 0, y: 0.9, z: 0, facing: PI / 2 }];
+    // swinging: the cloth + strings hang from a pivot on the top bar (set up on first use,
+    // once the Blockbench model is in; its parts are called sling / rope)
+    let swingPivot = null, swingIdle = 0;
+    const swingSetup = () => {
+      swingPivot = new THREE.Group();
+      swingPivot.position.set(0, 1.52, 0);
+      g.add(swingPivot);
+      g.updateMatrixWorld(true);
+      const parts = [];
+      g.traverse((o) => { if (o !== swingPivot && (/^(sling|rope)/.test(o.name) || o === sling || o.userData.hammockString)) parts.push(o); });
+      for (const o of parts) swingPivot.attach(o);
+    };
+    it.state = { swing: 0 };
+    it.setState = (k, v) => {
+      if (k !== 'swing') return;
+      if (!swingPivot) swingSetup();
+      swingIdle = 0;
+      it.state.swing = +v || 0;
+      swingPivot.rotation.x = it.state.swing;
+    };
+    it.update = (dt) => {
+      swingIdle += dt;
+      if (swingPivot && swingIdle > 0.4 && Math.abs(it.state.swing) > 0.001) { it.state.swing *= Math.exp(-dt * 2); swingPivot.rotation.x = it.state.swing; }
+    };
     it.colliderBoxes = [B(-0.75, 0.78, -0.42, 0.75, 0.92, 0.42), B(-1.02, 0, -0.38, -0.88, 1.6, 0.38), B(0.88, 0, -0.38, 1.02, 1.6, 0.38)];
     addShadow(g, 2.0, 0.9);
   },
@@ -367,7 +393,12 @@ const BUILD = {
     for (const sd of [-1, 1]) m(box(0.06, 0.16, 0.6), wood, sd * 1.27, 0.1, 0, pivot);
     m(cyl(0.05, 0.05, 0.86, 6), M.metal(), 0, 0, 0, pivot).rotation.x = PI / 2;
     it.state = { tilt: 0 };
-    it.setState = (k, v) => { if (k === 'tilt') { it.state.tilt = Math.max(-1, Math.min(1, +v || 0)); pivot.rotation.z = it.state.tilt * 0.3; } };
+    let idleT = 0;
+    it.setState = (k, v) => { if (k === 'tilt') { idleT = 0; it.state.tilt = Math.max(-1, Math.min(1, +v || 0)); pivot.rotation.z = it.state.tilt * 0.3; } };
+    it.update = (dt) => {
+      idleT += dt;
+      if (idleT > 0.4 && Math.abs(it.state.tilt) > 0.001) { it.state.tilt *= Math.exp(-dt * 3); pivot.rotation.z = it.state.tilt * 0.3; }
+    };
     it.footprint = { w: 2.7, d: 0.9 };
     it.uses = [{ kind: 'play', x: -1.0, y: 0.48, z: 0, facing: PI / 2 }, { kind: 'play', x: 1.0, y: 0.48, z: 0, facing: -PI / 2 }];
     it.colliderBoxes = [B(-1.3, 0.3, -0.3, 1.3, 0.52, 0.3)];
@@ -382,6 +413,12 @@ const BUILD = {
     shapes.forEach((s, i) => { const o = m(s, lambert({ color: cols[i] }), 0, 0.25 + i * 0.2, 0, g); o.rotation.y = i * 0.6; });
     it.footprint = { w: 0.7, d: 0.7 };
     it.uses = [{ kind: 'chew', x: 0, y: 0, z: 0.62, facing: PI }];
+    it.state = { gnaw: 0 };
+    it.setState = (k, v) => {
+      if (k !== 'gnaw') return;
+      it.state.gnaw = +v || 0;
+      g.children.forEach((c) => { if (!c.userData.keep) c.rotation.x = it.state.gnaw * 0.035; });
+    };
     it.colliderBoxes = [B(-0.3, 0, -0.3, 0.3, 1.2, 0.3)];
     addShadow(g, 0.7, 0.7);
   },
@@ -487,7 +524,7 @@ const BUILD = {
     }
     const topHole = m(hole, M.dark(), 0.15, Hh + 0.005, -0.1, g); topHole.rotation.x = -PI / 2; topHole.scale.setScalar(0.7);
     it.footprint = { w: 1.3, d: 1.3 };
-    it.uses = [{ kind: 'play', x: 0, y: Hh, z: 0.15, facing: 0 }, { kind: 'chew', x: 0, y: 0, z: 0.95, facing: PI }];
+    it.uses = [{ kind: 'play', x: 0, y: 0, z: 0.95, facing: PI }, { kind: 'chew', x: 0.95, y: 0, z: 0, facing: -PI / 2 }];
     it.colliderBoxes = [B(-0.58, 0, -0.58, 0.58, Hh, 0.58)];
     addShadow(g, 1.3, 1.3);
   },
@@ -530,7 +567,7 @@ const BUILD = {
     g.add(lad);
     it.footprint = { w: 1.5, d: 2.6 };
     it.footprintOffset = { x: 0, z: 0.55 };
-    it.uses = [{ kind: 'play', x: 0, y: Hh + 0.05, z: 0, facing: 0 }, { kind: 'sleep', x: -0.3, y: Hh + 0.05, z: -0.3, facing: PI / 2 }];
+    it.uses = [{ kind: 'play', x: 0, y: 0, z: 1.85, facing: PI }, { kind: 'sleep', x: -0.3, y: Hh + 0.05, z: -0.3, facing: PI / 2 }];
     it.colliderBoxes = [B(-P / 2, Hh - 0.05, -P / 2, P / 2, Hh + 0.05, P / 2)];
     addShadow(g, 1.5, 1.5);
   },

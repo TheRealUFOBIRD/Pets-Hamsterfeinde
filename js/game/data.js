@@ -98,7 +98,7 @@ export const DRINKS = {
 // Cleaning tools. `portions` = cleanings you get per purchase (it wears out).
 export const TOOLS = {
   brush: {
-    name: 'Cleaning Brush', desc: 'Scrub the cage floor with it: drag it over the dirty spots. Wears out after 5 cleanings.',
+    name: 'Cleaning Brush', desc: 'Scrubs a dirty cage clean in a little mini game. Use it from your bag or the cage badge. Lasts 5 cleanings.',
     price: 10, portions: 5, icon: 'brush',
   },
 };
@@ -190,6 +190,18 @@ export const FLOORS = {
 // ---------------------------------------------------------------------------------------------
 // Friends. angerMul scales how fast mood drops when you mess with their hamsters.
 // `lines` are short dialog snippets for speech boxes (picked at random by sim.friendEvent).
+// places you can drive to (from the Visit list)
+export const PLACES = {
+  petstore: {
+    name: 'Hamster Store', desc: 'A little pet shop full of hamsters looking for a home.',
+    icon: 'heart', travelSeconds: 9, goText: 'Off to the Hamster Store! Room for one more?',
+  },
+  market: {
+    name: 'Market', desc: 'Food, treats, care stuff, toys, houses and bigger cages.',
+    icon: 'shop', travelSeconds: 9, goText: 'Off to the Market. Bring the shopping list!',
+  },
+};
+
 export const FRIENDS = {
   lena: {
     name: 'Lena', desc: 'Your sweet neighbour. Loves her one fluffy hamster more than anything.',
@@ -273,4 +285,38 @@ export const TUNING = {
   waterServing: 0.05,          // bottle level per drink serving
   thirstPerServing: 20,
   lostReturnMinutes: 24 * 60,
+
+  // --- happiness / mood (see sim.happinessFactors). Happiness drifts toward a target; penalties lower it.
+  happyBase: 50,               // resting target in a plain clean cage
+  happyWellFedBonus: 10,       // hunger & thirst both > 60
+  happyRiseRate: 3,            // points per game hour toward a higher target
+  happyFallRate: 3,            // points per game hour toward a lower target (base) ...
+  happyFallGapMul: 0.12,       // ... + this * gap caused by bad conditions (not by extra joy), so big problems drag it down faster
+  dirtHappyFrom: 0.15,         // dirt below this does not bother them
+  dirtHappyMax: 45,            // target penalty at dirt 1.0 (curve: ((dirt - from) / (1 - from))^1.2)
+  hungryWithFood: 12,          // max target penalty for hunger (at 0) while food IS in the bowl
+  hungryNoFood: 45,            // max target penalty for hunger while the bowl is empty
+  thirstyWithWater: 12,        // same for thirst / bottle
+  thirstyNoWater: 45,
+  needNoFoodFrom: 70,          // with nothing to eat/drink, worry starts below this hunger/thirst
+  needWithFoodFrom: 35,        // with food there, only real hunger below this matters
+  hurtHappyPenalty: 15,        // hp < 40
+
+  // --- stress: short-term "grudge" memory (0..100) from throws, bad petting, zaps, bites, fights, annoyance
+  stressHappyMul: 0.45,        // target penalty per stress point (stress 60 -> -27)
+  stressDiminish: 0.6,         // each new bump is scaled by (1 - this * stress/100): hard to max out
+  stressThrowBase: 15,         // per throw (+ stressThrowPerSpeed * impact speed, speed capped at 40)
+  stressThrowPerSpeed: 0.4,
+  stressPerDamage: 0.8,        // player-caused damage (bites from treats, squeezes, falls, fights...)
+  stressBadPet: 1.2,           // per bad stroke (+ stressBadPetMul * badness); strokes come in quickly
+  stressBadPetMul: 1.8,
+  stressWoke: 4,               // woken by petting
+  stressZap: 4,                // got so annoyed it zapped / bit
+  stressAnnoyPerHour: 1.5,     // per annoy point above stressAnnoyFrom, per game hour
+  stressFearPerHour: 1.0,      // per fear point above stressFearFrom, per game hour
+  stressAnnoyFrom: 20, stressFearFrom: 20,
+  stressDecayPerHour: 3,       // when calm (+ stressDecayPropPerHour * stress)
+  stressDecayPropPerHour: 0.08,
+  stressTreatRelief: 10,       // treat eaten
+  stressGoodPetRelief: 0.8,    // per good stroke * quality
 };

@@ -129,7 +129,10 @@ class Room {
     const L = makeLights();
     g.add(L.group);
     this.hemi = L.hemi; this.sun = L.sun;
-    this.sun.position.set(-8, 30, -30); this.sun.target.position.set(0, 7, 0);
+    // sun high from the front-left so cast shadows fall back across the cage (readable from the camera)
+    this.sun.position.set(-16, 30, 14); this.sun.target.position.set(0, 7, 0);
+    // the room shell only receives shadows (walls would otherwise block the sun entirely)
+    g.traverse((o) => { if (o.isMesh) o.userData.noShadow = true; });
     this.lights = [L.hemi, L.sun];
     this.cageAnchor = new THREE.Vector3(0, TABLE_Y, 0);
     this.bounds = { minX: -RW, maxX: RW, minZ: -RD, maxZ: RD, floorY: 0, ceilY: RH };
@@ -257,10 +260,10 @@ class Room {
     this.cityMat.color.set('#384058').lerp(new THREE.Color('#ffffff'), Math.min(1, day * 1.5)).lerp(new THREE.Color('#ffc8a0'), dusk * 0.3);
     this.cityLightMat.opacity = Math.max(0, 1 - day * 2.5);
     // indoor: daylight vs warm lamp light
-    this.hemi.intensity = 1.1 + 0.8 * day;
+    this.hemi.intensity = 0.6 + 0.35 * day;
     this.hemi.color.set('#ffd8a8').lerp(new THREE.Color('#ffffff'), day);
     this.hemi.groundColor.set('#6a5040').lerp(new THREE.Color('#b59a7a'), day);
-    this.sun.intensity = 0.35 + 1.3 * day;
+    this.sun.intensity = 0.45 + 2.3 * day;
     this.sun.color.set('#ffc890').lerp(new THREE.Color('#fff8ec'), Math.min(1, day * 1.5)).lerp(new THREE.Color('#ff9a60'), dusk * 0.4);
   }
 

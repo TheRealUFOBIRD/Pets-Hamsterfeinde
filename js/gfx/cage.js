@@ -216,7 +216,15 @@ class Cage {
 
   getItems() { return this.items.slice(); }
 
+  /** Walls between the camera and the cage get out of the way.
+   *  Hidden parts keep casting the cage's full shadow: they switch to a "ghost" copy of their
+   *  material that writes no colour and no depth (invisible on screen, but the shadow pass,
+   *  which uses its own depth material, still draws them) and can't be clicked. */
   setCameraPos(v) {
+    if (!this.barsTagged) {   // Settings → "Cage bar shadows" switches these meshes' shadows
+      this.barsTagged = true;
+      for (const part of [...this.walls, ...this.posts]) part.traverse((m) => { if (m.isMesh) m.userData.cageBars = true; });
+    }
     const o = this.object3D.position;
     const dx = v.x - o.x, dz = v.z - o.z;
     const len = Math.hypot(dx, dz) || 1;
@@ -224,12 +232,12 @@ class Cage {
     for (const wall of this.walls) {
       const n = wall.userData.normal;
       const outside = n.x ? Math.abs(dx) > w / 2 && Math.sign(dx) === n.x : Math.abs(dz) > d / 2 && Math.sign(dz) === n.z;
-      wall.visible = !(outside && (dx * n.x + dz * n.z) / len > 0.3);
+      setShown(wall, !(outside && (dx * n.x + dz * n.z) / len > 0.3));
     }
     for (const p of this.posts) {
       const [sx, sz] = p.userData.corner;
-      const wx = this.walls[sx < 0 ? 2 : 3].visible, wz = this.walls[sz < 0 ? 0 : 1].visible;
-      p.visible = wx && wz;
+      const wx = this.walls[sx < 0 ? 2 : 3].userData.shown, wz = this.walls[sz < 0 ? 0 : 1].userData.shown;
+      setShown(p, wx && wz);
     }
   }
 
@@ -276,5 +284,26 @@ class Cage {
   }
 }
 const PI4 = Math.PI / 4;
+const ghosts = new WeakMap();
+function ghostOf(m) {
+  let g = ghosts.get(m);
+  if (!g) { g = m.clone(); g.colorWrite = false; g.depthWrite = false; g.userData.shared = true; ghosts.set(m, g); }
+  return g;
+}
+const NO_RAYCAST = () => {};
+function setShown(obj, on) {
+  if (obj.userData.shown === on) return;
+  obj.userData.shown = on;
+  obj.traverse((o) => {
+    if (!o.isMesh) return;
+    if (on) {
+      if (o.userData.realMat) { o.material = o.userData.realMat; delete o.userData.realMat; }
+      if (o.raycast === NO_RAYCAST) delete o.raycast;
+    } else {
+      if (!o.userData.realMat) { o.userData.realMat = o.material; o.material = Array.isArray(o.material) ? o.material.map(ghostOf) : ghostOf(o.material); }
+      o.raycast = NO_RAYCAST;
+    }
+  });
+}
 
 export function createCage(opts = {}) { return new Cage(opts); }
