@@ -89,7 +89,7 @@ void main() {
     float rPx = clamp(aoRadius * projScale / max(0.1, -P.z), 3.0, 90.0);
     float occ = 0.0;
     float a0 = hash(gl_FragCoord.xy) * 6.2831;
-    const int SAMPLES = 10;
+    const int SAMPLES = 7;
     for (int i = 0; i < SAMPLES; i++) {
       float t = (float(i) + 0.5) / float(SAMPLES);
       float ang = a0 + float(i) * 2.39996;

@@ -1,5 +1,5 @@
 // Pet's Hamsterfeinde — boot, main loop, input routing and high-level game flow.
-import { renderer, resizeRenderer, canvas } from './core/renderer.js';
+import { renderer, resizeRenderer, canvas, getRenderScale, setRenderScale } from './core/renderer.js';
 import { scenes } from './core/scenes.js';
 import { bus } from './core/events.js';
 import * as ui from './ui/ui.js';
@@ -302,10 +302,23 @@ function handleSimEvents(events) {
 // ------------------------------------------------------------------ main loop
 let last = performance.now();
 let autosave = 0;
+// Automatic quality: if frames stay slow, render at a lower resolution; when they are fast
+// again for a while, step back up. Hidden tabs / long hitches (> 0.25 s) are ignored.
+const perf = { avg: 1 / 60, slow: 0, fast: 0 };
+function adaptQuality(rawDt) {
+  if (rawDt > 0.25) return;
+  perf.avg += (rawDt - perf.avg) * 0.05;
+  const scale = getRenderScale();
+  if (perf.avg > 1 / 40) { perf.slow += rawDt; perf.fast = 0; } else if (perf.avg < 1 / 55) { perf.fast += rawDt; perf.slow = 0; } else { perf.slow = 0; perf.fast = 0; }
+  if (perf.slow > 1.5 && scale > 0.5) { setRenderScale(scale - 0.15); perf.slow = 0; perf.avg = 1 / 50; }
+  else if (perf.fast > 6 && scale < 1) { setRenderScale(scale + 0.1); perf.fast = 0; }
+}
+
 function frame(now) {
   requestAnimationFrame(frame);
   let dt = (now - last) / 1000;
   last = now;
+  adaptQuality(dt);
   if (dt > 0.1) dt = 0.1;
   if (playing) {
     try {

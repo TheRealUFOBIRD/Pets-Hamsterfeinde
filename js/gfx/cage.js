@@ -11,6 +11,7 @@ import * as THREE from 'three';
 import { tex } from './textures.js';
 import { lambert, transformBox, rotY, disposeTree } from './common.js';
 import { preloadModels, getModel, findNode } from './models.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 export const CAGE_SIZES = [
   { w: 8, d: 5, h: 5 },
@@ -233,6 +234,12 @@ class Cage {
         if (o.isMesh && !/bar/i.test(o.name) && /tray|rim|frame|post|clip/i.test(o.name)) o.material = Array.isArray(o.material) ? o.material.map(conv2) : conv2(o.material);
       });
     }
+    // Performance: the model is ~150 small meshes (every bar, clip and tray piece). Merge the static
+    // ones per part group and material, so each wall / post / the tray is a few draw calls.
+    for (const part of [...this.walls, ...this.posts]) mergeStatic(part, part, true);
+    const trayG = findNode(model, 'tray');
+    if (trayG) mergeStatic(trayG, trayG, true);
+    mergeStatic(model, model, false);   // loose meshes directly under the model root (top frame, clips)
   }
 
   setFloor(type) {
@@ -358,6 +365,50 @@ function ghostOf(m) {
   return g;
 }
 const NO_RAYCAST = () => {};
+/** Merge the meshes under `root` (all descendants if deep, else only direct children) into one mesh
+ *  per material, added to `target` in its local space. Meshes with array materials are left alone. */
+function mergeStatic(root, target, deep) {
+  root.updateWorldMatrix(true, true);
+  const inv = target.matrixWorld.clone().invert();
+  const groups = new Map();
+  const list = [];
+  if (deep) root.traverse((o) => { if (o.isMesh && !o.isInstancedMesh) list.push(o); });
+  else for (const o of root.children) if (o.isMesh && !o.isInstancedMesh) list.push(o);
+  for (const o of list) {
+    if (Array.isArray(o.material) || !o.visible) continue;
+    if (!groups.has(o.material)) groups.set(o.material, []);
+    groups.get(o.material).push(o);
+  }
+  for (const [mat, meshes] of groups) {
+    if (meshes.length < 2) continue;
+    const anyIndexed = meshes.some((m) => m.geometry.index), allIndexed = meshes.every((m) => m.geometry.index);
+    const names = Object.keys(meshes[0].geometry.attributes);
+    if (!meshes.every((m) => { const k = Object.keys(m.geometry.attributes); return k.length === names.length && names.every((n) => k.includes(n)); })) continue;
+    const geos = meshes.map((m) => {
+      let g = m.geometry.clone();
+      if (anyIndexed && !allIndexed) g = g.index ? g.toNonIndexed() : g;
+      g.morphAttributes = {};
+      g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld));
+      return g;
+    });
+    const merged = mergeGeometries(geos, false);
+    for (const g of geos) g.dispose();
+    if (!merged) continue;
+    const mesh = new THREE.Mesh(merged, mat);
+    mesh.name = meshes[0].name + '_merged';
+    mesh.castShadow = meshes[0].castShadow; mesh.receiveShadow = meshes[0].receiveShadow;
+    Object.assign(mesh.userData, meshes[0].userData);
+    for (const m of meshes) m.removeFromParent();
+    target.add(mesh);
+  }
+  // drop groups left empty
+  if (deep) {
+    const empty = [];
+    root.traverse((o) => { if (o !== root && !o.isMesh && o.children.length === 0 && o.type === 'Group') empty.push(o); });
+    for (const o of empty) o.removeFromParent();
+  }
+}
+
 function setShown(obj, on) {
   if (obj.userData.shown === on) return;
   obj.userData.shown = on;
